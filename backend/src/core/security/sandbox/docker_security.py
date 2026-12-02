@@ -7,11 +7,12 @@ class SecurityPolicyError(Exception):
     pass
 
 
-def validate_container_config(config: dict) -> None:
+def validate_container_config(config: dict, *, require_non_root: bool = True) -> None:
     """Validate a Docker container configuration against security policies.
 
     Args:
         config: The Docker API container creation configuration dict.
+        require_non_root: Require a non-root ``User`` field.
 
     Raises:
         SecurityPolicyError: If the configuration violates any security rules.
@@ -37,6 +38,7 @@ def validate_container_config(config: dict) -> None:
     if not readonly_rootfs and "ALL" not in cap_drop:
         raise SecurityPolicyError("Container must have ReadonlyRootfs=True or CapDrop=['ALL'].")
 
-    user = config.get("User", "")
-    if not user or user == "0" or user == "root":
-        raise SecurityPolicyError("Container must run as a non-root user.")
+    if require_non_root:
+        user = config.get("User", "")
+        if not user or user == "0" or user == "root":
+            raise SecurityPolicyError("Container must run as a non-root user.")

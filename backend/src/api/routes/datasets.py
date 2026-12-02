@@ -133,7 +133,7 @@ async def upload_dataset(
         cleanup_path(temp_path)
 
 
-@router.get("/datasets", response_model=SessionResponse)
+@router.get("/datasets", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
 async def list_datasets(response: Response, session: Session = Depends(get_session)) -> SessionResponse:
     response.headers[SESSION_HEADER] = session.id
     return SessionResponse(**session.describe())
@@ -219,7 +219,7 @@ async def delete_dataset(name: str, session: Session = Depends(require_idle_sess
     return {"message": f"Removed '{name}'.", "active_dataset": session.active_dataset}
 
 
-@router.get("/data/preview", response_model=PreviewResponse)
+@router.get("/data/preview", response_model=PreviewResponse, dependencies=[Depends(require_api_key)])
 async def preview_data(
     page: int = Query(default=1, ge=1),
     per_page: int = Query(default=50, ge=1, le=500),

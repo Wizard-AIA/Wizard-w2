@@ -65,6 +65,16 @@ BANNED_MODULES = frozenset(
         "gc",
         "inspect",
         "code",
+        # Direct interpreter builtins / path & network escapes not covered above.
+        "builtins",
+        "pathlib",
+        "glob",
+        "sqlite3",
+        "runpy",
+        "httpx",
+        "aiohttp",
+        "ssl",
+        "socketserver",
     }
 )
 
@@ -85,8 +95,20 @@ BANNED_CALLS = frozenset(
     }
 )
 
-# Bare names that expose the interpreter regardless of how they are used.
-BANNED_NAMES = frozenset({"__builtins__", "__loader__", "__spec__", "__debug__"})
+# Bare names that expose the interpreter regardless of how they are used, or
+# allow aliasing dangerous callables (`f = eval; f(...)`).
+BANNED_NAMES = frozenset(
+    {
+        "__builtins__",
+        "__loader__",
+        "__spec__",
+        "__debug__",
+        "eval",
+        "exec",
+        "compile",
+        "__import__",
+    }
+)
 
 # Reflection helpers. Safe with a literal attribute name, dangerous with a
 # computed one: `getattr(__builtins__, 'ev' + 'al')` reconstructs a banned call
@@ -306,21 +328,24 @@ class CodeGuard:
             if name in BANNED_CALLS:
                 violations.append(f"Use of '{name}()' is not permitted.")
 
-        # Reflection with a computed attribute name defeats every name-based
-        # check above, so only literal attribute names are allowed.
-        if name in REFLECTION_CALLS and len(node.args) >= 2:
-            attribute = node.args[1]
-            if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
-                violations.append(f"'{name}()' with a computed attribute name is not permitted.")
-            elif (
-                attribute.value in BANNED_ATTRIBUTES
-                or attribute.value in BANNED_CALLS
-                # Reaching *any* dunder by reflection is never legitimate
-                # analysis code, and enumerating them individually would always
-                # lag behind the next interpreter internal someone finds.
-                or (attribute.value.startswith("__") and attribute.value.endswith("__"))
-            ):
-                violations.append(f"'{name}()' cannot be used to reach '{attribute.value}'.")
+        # Reflection with a computed or starred attribute name defeats every
+        # name-based check above, so only literal attribute names are allowed.
+        if name in REFLECTION_CALLS:
+            if any(isinstance(arg, ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):
+                violations.append(f"'{name}()' with unpacked arguments is not permitted.")
+            elif len(node.args) >= 2:
+                attribute = node.args[1]
+                if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
+                    violations.append(f"'{name}()' with a computed attribute name is not permitted.")
+                elif (
+                    attribute.value in BANNED_ATTRIBUTES
+                    or attribute.value in BANNED_CALLS
+                    # Reaching *any* dunder by reflection is never legitimate
+                    # analysis code, and enumerating them individually would always
+                    # lag behind the next interpreter internal someone finds.
+                    or (attribute.value.startswith("__") and attribute.value.endswith("__"))
+                ):
+                    violations.append(f"'{name}()' cannot be used to reach '{attribute.value}'.")
 
         # Path arguments: a literal string, an f-string built only from
         # constants, or a `+` concatenation of such can be evaluated statically

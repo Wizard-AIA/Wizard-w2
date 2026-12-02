@@ -32,6 +32,8 @@ var Commands = []commandInfo{
 	{"status", "Run", "Show what is running and the active configuration."},
 	{"logs", "Run", "Print log file locations (--tail N for recent lines)."},
 	{"attach", "Run", "Follow the live logs."},
+	{"run", "Run", "Run an autonomous question or workflow headlessly against the API."},
+	{"workflow", "Manage", "Inspect and control workflows and sub-agent swarms (list, status, pause, resume, cancel, swarm)."},
 	{"skills", "Manage", "Install and manage skills (add, list, update, discard, remove, token)."},
 	{"delete", "Manage", "Stop Wizard and delete its data and configuration; the program stays."},
 	{"version", "Info", "Print the version and backend API compatibility."},

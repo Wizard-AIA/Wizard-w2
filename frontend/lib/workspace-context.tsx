@@ -13,7 +13,7 @@ import type {
 import { useChatStream } from "@/lib/use-chat-stream"
 import { useSound } from "@/lib/use-sound"
 
-export type ArtifactTab = "chart" | "data" | "files"
+export type ArtifactTab = "chart" | "data" | "files" | "workflows"
 
 interface WorkspaceContextValue {
   session: SessionInfo | null

@@ -384,7 +384,10 @@ def apply_policy(policy: dict) -> dict:
     if sys.platform.startswith("linux"):
         report["filesystem"] = _feature(*_apply_landlock(policy))
     elif sys.platform == "darwin":
-        report["filesystem"] = _feature(True, "sandbox-exec profile applied by the parent")
+        if policy.get("macos_sandbox_exec", True):
+            report["filesystem"] = _feature(True, "sandbox-exec profile applied by the parent")
+        else:
+            report["filesystem"] = _feature(False, "sandbox-exec was not applied by the parent")
     elif sys.platform == "win32":
         if policy.get("windows_lower_integrity", True):
             report["filesystem"] = _feature(*_lower_integrity())
@@ -411,7 +414,9 @@ def seal_network(policy: dict) -> dict:
     if sys.platform.startswith("linux"):
         return {"network": _feature(*_seccomp_deny_inet())}
     if sys.platform == "darwin":
-        return {"network": _feature(True, "sandbox-exec denies all but loopback")}
+        if policy.get("macos_sandbox_exec", True):
+            return {"network": _feature(True, "sandbox-exec denies all but loopback")}
+        return {"network": _feature(False, "sandbox-exec was not applied by the parent")}
     return {
         "network": _feature(
             False,

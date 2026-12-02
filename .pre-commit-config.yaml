@@ -24,7 +24,7 @@ repos:
     hooks:
       - id: commitlint
         stages: [commit-msg]
-        additional_dependencies: ['@commitlint/config-conventional']
+        additional_dependencies: ['@commitlint/config-conventional@^19.0.0']
         # Use the system Node rather than nodeenv downloading its own: nodeenv's
         # "latest stable" lookup fetches https://nodejs.org/dist/index.json via
         # Python's http.client, which truncates the response on some platform/

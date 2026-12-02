@@ -124,6 +124,18 @@ class SandboxSession(DaemonClient):
         if settings.SANDBOX_DOCKER_RUNTIME:
             run_kwargs["runtime"] = settings.SANDBOX_DOCKER_RUNTIME
 
+        from src.core.security.sandbox.docker_security import validate_container_config
+
+        validate_container_config(
+            {
+                "Privileged": False,
+                "Binds": [f"{host_workspace}:/workspace:rw"],
+                "CapDrop": run_kwargs["cap_drop"],
+                "ReadonlyRootfs": False,
+            },
+            require_non_root=False,
+        )
+
         try:
             self.container = self.client.containers.run(**run_kwargs)
         except docker.errors.ImageNotFound:

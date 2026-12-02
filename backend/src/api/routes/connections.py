@@ -155,7 +155,7 @@ def _check_data_mode(session: Session, spec: ConnectionSpec) -> None:
 
 
 # ------------------------------------------------------------------ #
-@router.get("/connections", response_model=ConnectionListResponse)
+@router.get("/connections", response_model=ConnectionListResponse, dependencies=[Depends(require_api_key)])
 async def list_connections(
     session: Session = Depends(get_session),
     connection_store: ConnectionStore = Depends(get_connection_store),

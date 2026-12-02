@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   Folder,
+  GitBranch,
   Loader2,
   RefreshCw,
   Table2,
@@ -12,12 +13,13 @@ import {
 } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
+import { WorkflowPanel } from "@/components/chat/workflow-panel"
 import { DataGrid } from "@/components/data-grid"
 import { api, workspaceFileUrl } from "@/lib/api"
 import type { DatasetSummary, WorkspaceFileEntry } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-export type ArtifactTab = "chart" | "data" | "files"
+export type ArtifactTab = "chart" | "data" | "files" | "workflows"
 
 interface ArtifactsPanelProps {
   open: boolean
@@ -36,6 +38,7 @@ const TABS: { key: ArtifactTab; label: string; icon: typeof BarChart3 }[] = [
   { key: "chart", label: "Chart", icon: BarChart3 },
   { key: "data", label: "Data", icon: Table2 },
   { key: "files", label: "Files", icon: Folder },
+  { key: "workflows", label: "Workflows", icon: GitBranch },
 ]
 
 function formatBytes(bytes: number): string {
@@ -252,6 +255,8 @@ export function ArtifactsPanel({
               </ul>
             </div>
           )}
+
+          {tab === "workflows" && <WorkflowPanel />}
         </div>
       </aside>
     </>

@@ -1,6 +1,6 @@
 import { tableFromIPC } from "apache-arrow"
 
-import { API_BASE_URL, getStoredSessionId } from "./api"
+import { requestRaw } from "./api"
 
 export type ArrowPreview = {
   columns: string[]
@@ -24,14 +24,7 @@ export async function loadArrowPreview(params: {
   if (params.sortOrder) query.set("sort_order", params.sortOrder)
   if (params.dataset) query.set("dataset", params.dataset)
 
-  const headers = new Headers()
-  const sessionId = getStoredSessionId()
-  if (sessionId) headers.set("X-Session-Id", sessionId)
-
-  const response = await fetch(`${API_BASE_URL}/api/workspace/stream-arrow?${query}`, { headers })
-  if (!response.ok) {
-    throw new Error(response.statusText || `Could not load the Arrow preview (${response.status}).`)
-  }
+  const response = await requestRaw(`/api/workspace/stream-arrow?${query}`)
 
   // Arrow's browser reader accepts the response stream directly. It parses IPC
   // record batches as they arrive and retains columnar buffers until rows are

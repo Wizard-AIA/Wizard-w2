@@ -215,3 +215,18 @@ func TestSupervisorRestartsOnUnhealthyBackend(t *testing.T) {
 		t.Fatalf("expected a crashed marker: %v", statErr)
 	}
 }
+
+func TestBackoffAndHealthyReset(t *testing.T) {
+	if got := nextBackoff(0, 1*time.Second, 30*time.Second); got != 1*time.Second {
+		t.Fatalf("nextBackoff(0) = %v, want 1s", got)
+	}
+	if got := nextBackoff(6, 1*time.Second, 30*time.Second); got != 30*time.Second {
+		t.Fatalf("nextBackoff(6) = %v, want 30s cap", got)
+	}
+
+	m := &managed{restarts: 3, lastStarted: time.Now().Add(-10 * time.Minute)}
+	resetRestartsIfHealthy(m, 5*time.Minute)
+	if m.restarts != 0 {
+		t.Fatalf("expected restarts to reset after healthy uptime, got %d", m.restarts)
+	}
+}

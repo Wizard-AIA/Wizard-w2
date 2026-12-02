@@ -172,6 +172,8 @@ async def chat(
 
     if session_lock.locked():
         if x_idempotency_key:
+            if idemp_lock is not None and idemp_lock.locked():
+                idemp_lock.release()
             store.release(x_idempotency_key)
         raise HTTPException(status_code=409, detail="Analysis already in progress for this session")
 
@@ -224,7 +226,7 @@ async def chat(
             store.release(x_idempotency_key)
 
 
-@router.post("/api/chat/stream")
+@router.post("/api/chat/stream", dependencies=[Depends(require_api_key)])
 async def chat_stream(
     body: ChatRequest,
     session: Session = Depends(resolve_chat_session),
@@ -386,11 +388,9 @@ async def websocket_chat(
     """
     # Validate Origin header to prevent cross-site WebSocket hijacking
     origin = websocket.headers.get("origin", "")
-    if origin and settings.CORS_ALLOW_ORIGINS:
-        allowed_origins = [o.strip() for o in settings.CORS_ALLOW_ORIGINS.split(",")]
-        if origin not in allowed_origins:
-            await websocket.close(code=4003, reason="Origin not allowed")
-            return
+    if origin and settings.cors_origins and origin not in settings.cors_origins:
+        await websocket.close(code=4003, reason="Origin not allowed")
+        return
 
     # Resolved once here, before accept(): the composite (IP, session) key
     # gates fairness among sessions sharing an address (NAT, reverse proxy);

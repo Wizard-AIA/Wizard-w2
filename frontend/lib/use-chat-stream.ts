@@ -277,7 +277,7 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
       socketSessionRef.current.closed()
       setConnection("closed")
 
-      if (event.code === 1008) {
+      if (event.code === 1008 && !event.reason?.toLowerCase().includes("api key")) {
         clearStoredSessionId()
       }
 

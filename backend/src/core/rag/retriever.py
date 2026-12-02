@@ -32,6 +32,8 @@ import pandas as pd
 from src.config import settings
 from src.core.database import db_mgr
 from src.core.embeddings import embedding_service
+from src.core.rag.hybrid_search import reciprocal_rank_fusion
+from src.core.rag.reranker import get_reranker
 from src.utils.logging import logger
 
 
@@ -181,6 +183,51 @@ class ContextRetriever:
         ordered = [c for c in all_columns if c in set(selected)]
         return ordered, True
 
+    def _hybrid_rank(
+        self,
+        query: str,
+        candidates: list[tuple[str, Any]],
+        *,
+        limit: int,
+        min_score: float,
+    ) -> list[tuple[float, int]]:
+        """Combines dense similarity and lexical overlap via RRF and optional reranking."""
+        if not candidates:
+            return []
+
+        dense_ranked = embedding_service.rank(query, candidates)
+        dense_by_idx = {idx: score for score, idx in dense_ranked}
+
+        query_tokens = tokenize(query)
+        lexical_ranked = sorted(
+            ((lexical_overlap(query_tokens, text), idx) for idx, (text, _) in enumerate(candidates)),
+            key=lambda item: item[0],
+            reverse=True,
+        )
+
+        # Keep threshold gating grounded in real semantic/lexical scores so
+        # irrelevant items cannot slip in purely via RRF rank normalization.
+        eligible = {
+            idx
+            for idx in range(len(candidates))
+            if dense_by_idx.get(idx, 0.0) >= min_score
+            or (not embedding_service.is_semantic and lexical_overlap(query_tokens, candidates[idx][0]) >= min_score)
+        }
+        if not eligible:
+            return []
+
+        dense_list = [(str(idx), score) for score, idx in dense_ranked if idx in eligible]
+        lexical_list = [(str(idx), score) for score, idx in lexical_ranked if idx in eligible and score > 0]
+        fused = reciprocal_rank_fusion(dense_list, lexical_list) if lexical_list else dense_list
+
+        top_indices = [int(doc_id) for doc_id, _ in fused[: max(limit * 2, limit)]]
+        if embedding_service.is_semantic and len(top_indices) > 1:
+            rerank_inputs = [(str(idx), candidates[idx][0]) for idx in top_indices]
+            reranked = get_reranker().rerank(query, rerank_inputs, top_k=limit)
+            return [(dense_by_idx.get(int(doc_id), score), int(doc_id)) for doc_id, score in reranked]
+
+        return [(dense_by_idx.get(idx, 0.0), idx) for idx in top_indices[:limit]]
+
     # ------------------------------------------------------------------ #
     # Memory retrieval
     # ------------------------------------------------------------------ #
@@ -199,12 +246,10 @@ class ContextRetriever:
             return []
 
         candidates = [(m.get("instruction") or "", m.get("embedding")) for m in memories]
-        ranked = embedding_service.rank(query, candidates)
+        ranked = self._hybrid_rank(query, candidates, limit=self.top_k, min_score=self.min_similarity)
 
         chunks: list[RetrievedChunk] = []
-        for score, index in ranked[: self.top_k]:
-            if score < self.min_similarity:
-                continue
+        for score, index in ranked:
             memory = memories[index]
             result = (memory.get("result") or "").strip()
             summary = result[:280] + ("..." if len(result) > 280 else "")
@@ -228,14 +273,11 @@ class ContextRetriever:
             return None
 
         candidates = [(e.get("instruction") or "", e.get("embedding")) for e in entries]
-        ranked = embedding_service.rank(query, candidates)
+        ranked = self._hybrid_rank(query, candidates, limit=1, min_score=settings.TRAJECTORY_MIN_SIMILARITY)
         if not ranked:
             return None
 
         score, index = ranked[0]
-        if score < settings.TRAJECTORY_MIN_SIMILARITY:
-            return None
-
         entry = entries[index]
         text = (
             "A similar request previously failed. Do not repeat this mistake.\n"
@@ -247,7 +289,7 @@ class ContextRetriever:
         return RetrievedChunk(text=text, score=score, source="trajectory")
 
     def retrieve_examples(self, query: str, limit: int = 2) -> list[dict[str, str]]:
-        """Few-shot successes ranked semantically."""
+        """Few-shot successes ranked via hybrid dense + lexical fusion."""
         try:
             feedbacks = db_mgr.get_feedbacks()
         except Exception as exc:
@@ -257,12 +299,10 @@ class ContextRetriever:
             return []
 
         candidates = [(f.get("task") or "", f.get("embedding")) for f in feedbacks]
-        ranked = embedding_service.rank(query, candidates)
+        ranked = self._hybrid_rank(query, candidates, limit=limit, min_score=self.min_similarity)
 
         results: list[dict[str, str]] = []
-        for score, index in ranked[:limit]:
-            if score < self.min_similarity:
-                continue
+        for score, index in ranked:
             entry = feedbacks[index]
             results.append({"task": entry["task"], "code": entry["code"]})
         return results

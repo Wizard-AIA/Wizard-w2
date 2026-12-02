@@ -34,8 +34,8 @@ class WebSearchTool:
                 results = list(ddgs.text(query, max_results=num_results))
                 return [{"title": r.get("title"), "link": r.get("href"), "snippet": r.get("body")} for r in results]
         except ImportError:
-            logger.warning("duckduckgo-search package not installed. Returning mock results.")
-            return self._get_mock_results(query)
+            logger.warning("duckduckgo-search package not installed; outbound web search unavailable.")
+            return []
         except Exception as e:
             logger.error("DuckDuckGo search failed", error=str(e))
             return []

@@ -42,10 +42,10 @@ def _observed_values(executed_output: str) -> list[float]:
     return [v for v in (g._as_float(t) for t in g.extract_numbers(executed_output)) if v is not None]  # noqa: SLF001
 
 
-def grade(case_id: str, answer: str, executed_output: str) -> GradeResult:
+def grade(case_id: str, answer: str, executed_output: str, *, grounding_ok: bool | None = None) -> GradeResult:
     """Grades one turn's answer against its reference case.
 
-    Three independent checks, ANY of which failing fails the whole case:
+    Four independent checks, ANY of which failing fails the whole case:
     1. Execution must not describe its own failure (KeyError/Traceback echoed
        into the answer -- exactly the Phase -1.1 pattern).
     2. Every `expected_numbers` entry must be traceable to the REAL execution
@@ -53,6 +53,8 @@ def grade(case_id: str, answer: str, executed_output: str) -> GradeResult:
        case pass on correctness, not merely on fluency.
     3. Every `must_mention` term must appear in the answer; no
        `forbidden_if_present` term may appear.
+    4. When ``grounding_ok`` is supplied (from ``check_grounding``), an
+       ungrounded answer fails even if ``expected_numbers`` is empty.
     """
     case = by_id(case_id)
     if case is None:
@@ -83,12 +85,23 @@ def grade(case_id: str, answer: str, executed_output: str) -> GradeResult:
         if term.lower() in lower_answer:
             reasons.append(f"Answer contains forbidden term '{term}' (a known fabrication pattern for this case).")
 
+    # Check 4: grounding check prevents ungrounded fabrications on qualitative cases.
+    if grounding_ok is False:
+        reasons.append("Answer contains ungrounded numbers absent from execution output.")
+
     return GradeResult(case_id, passed=not reasons, reasons=reasons)
 
 
 def grade_all(turns: dict[str, dict]) -> list[GradeResult]:
-    """`turns` maps case_id -> {"answer": str, "executed_output": str}."""
-    return [grade(case_id, turn.get("answer", ""), turn.get("executed_output", "")) for case_id, turn in turns.items()]
+    """`turns` maps case_id -> {"answer": str, "executed_output": str, "grounding": dict?}."""
+    results = []
+    for case_id, turn in turns.items():
+        grounding = turn.get("grounding")
+        grounding_ok = grounding.get("ok") if isinstance(grounding, dict) else None
+        results.append(
+            grade(case_id, turn.get("answer", ""), turn.get("executed_output", ""), grounding_ok=grounding_ok)
+        )
+    return results
 
 
 # --------------------------------------------------------------------------- #

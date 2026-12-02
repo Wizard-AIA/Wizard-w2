@@ -233,7 +233,9 @@ async def main() -> None:
                     turn = await run_with_quota_retry(data_mode, case.prompt, dataset_for(case_id), models)
                 else:
                     turn = await run_one_turn(data_mode, case.prompt, dataset_for(case_id), models)
-                graded = grade(case_id, turn["answer"], turn["executed_output"])
+                grounding = turn.get("grounding")
+                grounding_ok = grounding.get("ok") if isinstance(grounding, dict) else None
+                graded = grade(case_id, turn["answer"], turn["executed_output"], grounding_ok=grounding_ok)
                 record = {
                     "mode": label,
                     "case_id": case_id,

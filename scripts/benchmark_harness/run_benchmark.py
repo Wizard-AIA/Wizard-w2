@@ -152,7 +152,9 @@ async def run_cell(mode: str, case_id: str, dataset_path: Path, models: dict, n:
     runs = []
     for i in range(n):
         turn = await run_one_turn(mode, case.prompt, dataset_path, models)
-        graded = grade(case_id, turn["answer"], turn["executed_output"])
+        grounding = turn.get("grounding")
+        grounding_ok = grounding.get("ok") if isinstance(grounding, dict) else None
+        graded = grade(case_id, turn["answer"], turn["executed_output"], grounding_ok=grounding_ok)
         runs.append({**turn, "graded_pass": graded.passed, "graded_reasons": graded.reasons})
         print(f"  [{case_id}] run {i + 1}/{n}: {turn['elapsed_sec']}s, pass={graded.passed}, retries={turn['retries']}")
 

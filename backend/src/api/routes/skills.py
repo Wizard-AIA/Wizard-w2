@@ -56,7 +56,7 @@ from src.core.skills.spec import SkillError, SkillLayer, SkillNotWritable
 from src.utils.logging import logger
 
 
-router = APIRouter(prefix="/api/skills", tags=["skills"])
+router = APIRouter(prefix="/api/skills", tags=["skills"], dependencies=[Depends(require_api_key)])
 
 
 def _permit_network(session: Session, subject: str) -> None:
