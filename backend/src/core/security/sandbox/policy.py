@@ -51,6 +51,10 @@ class SandboxPolicy:
     #: even its own pid file, so lowering integrity must not be attempted
     #: unless the label actually took.
     windows_lower_integrity: bool = True
+    #: macOS only. Set to ``False`` when ``sandbox-exec`` could not wrap the
+    #: child so ``child.py`` reports enforcement accurately rather than claiming
+    #: containment that did not apply.
+    macos_sandbox_exec: bool = True
 
     @property
     def enabled(self) -> bool:
@@ -71,6 +75,7 @@ class SandboxPolicy:
             "cache_dir": self.cache_dir,
             "extra_roots": list(self.extra_roots),
             "windows_lower_integrity": self.windows_lower_integrity,
+            "macos_sandbox_exec": self.macos_sandbox_exec,
         }
 
     @classmethod
@@ -85,6 +90,7 @@ class SandboxPolicy:
             cache_dir=payload.get("cache_dir") or "",
             extra_roots=tuple(payload.get("extra_roots") or ()),
             windows_lower_integrity=bool(payload.get("windows_lower_integrity", True)),
+            macos_sandbox_exec=bool(payload.get("macos_sandbox_exec", True)),
         )
 
     def cache_environment(self) -> dict[str, str]:

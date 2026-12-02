@@ -1373,6 +1373,152 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/swarm/tree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Swarm Tree
+         * @description Returns the session's active/historical sub-agent tree and shared mailbox.
+         */
+        get: operations["get_swarm_tree_api_workflows_swarm_tree_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/sql": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Read Only Sql
+         * @description Executes an AST-validated read-only SQL query against local tables or a saved connection.
+         */
+        post: operations["execute_read_only_sql_api_workflows_sql_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Workflows */
+        get: operations["list_workflows_api_workflows_get"];
+        put?: never;
+        /**
+         * Create Workflow
+         * @description Builds and runs an autonomous DAG workflow for this session.
+         */
+        post: operations["create_workflow_api_workflows_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow */
+        get: operations["get_workflow_api_workflows__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{run_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Workflow */
+        post: operations["pause_workflow_api_workflows__run_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{run_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Workflow */
+        post: operations["resume_workflow_api_workflows__run_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Workflow */
+        post: operations["cancel_workflow_api_workflows__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/workflows/{run_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Workflow Events */
+        get: operations["stream_workflow_events_api_workflows__run_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2123,6 +2269,42 @@ export interface components {
             /** Interaction Count */
             interaction_count: number;
         };
+        /** SQLQueryRequest */
+        SQLQueryRequest: {
+            /** Query */
+            query: string;
+            /** Connection Id */
+            connection_id?: string | null;
+            /**
+             * Limit
+             * @default 1000
+             */
+            limit: number;
+            /** Save As */
+            save_as?: string | null;
+        };
+        /** SQLQueryResponse */
+        SQLQueryResponse: {
+            /** Columns */
+            columns: string[];
+            /** Rows */
+            rows: {
+                [key: string]: unknown;
+            }[];
+            /** Row Count */
+            row_count: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Source */
+            source: string;
+            /** Table Key */
+            table_key?: string | null;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
         /**
          * SandboxSelfTestResponse
          * @description What a probe child was actually prevented from doing.
@@ -2735,6 +2917,19 @@ export interface components {
             /** Candidate Id */
             candidate_id?: number | null;
         };
+        /** SwarmTreeResponse */
+        SwarmTreeResponse: {
+            /** Session Id */
+            session_id: string;
+            /** Agents */
+            agents?: {
+                [key: string]: unknown;
+            }[];
+            /** Mailbox */
+            mailbox?: {
+                [key: string]: unknown;
+            }[];
+        };
         /**
          * UpdateConfigPayload
          * @description Payload to update runtime environment and loop configuration.
@@ -2953,6 +3148,91 @@ export interface components {
              */
             sandbox_available: boolean;
         };
+        /** WorkflowCreateRequest */
+        WorkflowCreateRequest: {
+            /**
+             * Name
+             * @default Autonomous Analysis
+             */
+            name: string;
+            /** Goal */
+            goal: string;
+            /** Steps */
+            steps?: components["schemas"]["WorkflowStepSpec"][] | null;
+            /**
+             * Require Approval
+             * @default false
+             */
+            require_approval: boolean;
+            /**
+             * Background
+             * @default true
+             */
+            background: boolean;
+        };
+        /** WorkflowListResponse */
+        WorkflowListResponse: {
+            /** Runs */
+            runs?: components["schemas"]["WorkflowRunResponse"][];
+        };
+        /** WorkflowRunResponse */
+        WorkflowRunResponse: {
+            /** Id */
+            id: string;
+            /** Session Id */
+            session_id: string;
+            /** Name */
+            name: string;
+            /** Goal */
+            goal: string;
+            /** Status */
+            status: string;
+            /** Data Mode */
+            data_mode: string;
+            /** Error */
+            error?: string | null;
+            /** Created At */
+            created_at: number;
+            /** Updated At */
+            updated_at: number;
+            /** Dag */
+            dag?: {
+                [key: string]: unknown;
+            };
+        };
+        /** WorkflowStepSpec */
+        WorkflowStepSpec: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Action
+             * @default analyze
+             */
+            action: string;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
+            /** Depends On */
+            depends_on?: unknown[];
+            /**
+             * Max Retries
+             * @default 0
+             */
+            max_retries: number;
+            /**
+             * Timeout S
+             * @default 0
+             */
+            timeout_s: number;
+            /**
+             * Depends On Mode
+             * @default all
+             */
+            depends_on_mode: string;
+        };
         /** WorkspaceFile */
         WorkspaceFile: {
             /** Name */
@@ -3075,7 +3355,9 @@ export interface operations {
     server_config_api_config_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3088,6 +3370,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServerConfig"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3166,6 +3457,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3305,6 +3597,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3372,6 +3665,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3477,6 +3771,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3511,6 +3806,7 @@ export interface operations {
                 provider?: string | null;
             };
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3579,7 +3875,9 @@ export interface operations {
             query?: {
                 provider?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3718,6 +4016,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3849,6 +4148,7 @@ export interface operations {
                 mode?: "executive" | "research" | "technical";
             };
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -3880,6 +4180,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4098,6 +4399,7 @@ export interface operations {
                 dataset?: string | null;
             };
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4129,6 +4431,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4452,6 +4755,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4490,6 +4794,7 @@ export interface operations {
                 sort_order?: string;
             };
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4523,6 +4828,7 @@ export interface operations {
                 session?: string | null;
             };
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path: {
@@ -4592,6 +4898,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4693,7 +5000,9 @@ export interface operations {
     list_pending_api_skills_pending_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4706,6 +5015,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillPendingListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4852,6 +5170,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -4991,6 +5310,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path: {
@@ -5136,6 +5456,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -5166,7 +5487,9 @@ export interface operations {
     sandbox_selftest_api_sandbox_selftest_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -5179,6 +5502,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SandboxSelfTestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -5256,7 +5588,9 @@ export interface operations {
     get_job_api_jobs__job_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
             path: {
                 job_id: string;
             };
@@ -5325,6 +5659,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };
             path?: never;
@@ -5467,6 +5802,314 @@ export interface operations {
             };
             path: {
                 message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_swarm_tree_api_workflows_swarm_tree_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SwarmTreeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_read_only_sql_api_workflows_sql_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SQLQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SQLQueryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_workflows_api_workflows_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_workflow_api_workflows_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workflow_api_workflows__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_workflow_api_workflows__run_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_workflow_api_workflows__run_id__resume_post: {
+        parameters: {
+            query?: {
+                background?: boolean;
+            };
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_workflow_api_workflows__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_workflow_events_api_workflows__run_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
             };
             cookie?: never;
         };

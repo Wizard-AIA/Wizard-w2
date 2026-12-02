@@ -87,6 +87,25 @@ def isolation_for(backend: str) -> str:
     return ISOLATION_BY_BACKEND.get(backend, "none")
 
 
+def _runtime_confinement(session_id: str, backend: str) -> tuple[bool, str]:
+    """Returns ``(sandboxed, isolation)`` reflecting actual OS enforcement on ``host``."""
+    static_isolation = isolation_for(backend)
+    if backend == "docker":
+        return True, "container"
+    if backend != "host":
+        return False, static_isolation
+
+    runtime = runtime_backend.get_runtime(session_id, create=False)
+    if runtime is None:
+        return False, static_isolation
+    report = runtime.sandbox_report()
+    if not report:
+        return False, static_isolation
+    if any((entry or {}).get("enforced") for entry in report.values()):
+        return True, "os-sandbox"
+    return False, static_isolation
+
+
 _local_exec_lock = threading.Lock()
 
 
@@ -169,15 +188,16 @@ class CodeExecutor:
             if len(output) > 50000:
                 output = output[:50000] + "\n[OUTPUT TRUNCATED: Result exceeded maximum 50,000 character buffer limit]"
             failed = output.startswith("Error executing code:")
+            sandboxed, isolation = _runtime_confinement(self.session_id, backend)
             return ExecutionResult(
                 output=output,
                 code=prepared,
                 image=image,
                 ok=not failed,
                 retryable_error=failed,
-                sandboxed=isolation_for(backend) in ("container", "os-sandbox"),
+                sandboxed=sandboxed,
                 backend=backend,
-                isolation=isolation_for(backend),
+                isolation=isolation,
                 # No warning for `host`: it is a supported way to run, and the
                 # isolation actually in force is reported once on /settings
                 # rather than restated on every message. Only the in-process

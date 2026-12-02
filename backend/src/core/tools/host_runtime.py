@@ -43,6 +43,27 @@ from src.core.tools.daemon import DaemonClient, find_free_port, render_daemon
 from src.utils.logging import logger
 
 
+def _base_environment() -> dict[str, str]:
+    """Minimal environment for the child runtime so backend secrets/API keys never leak."""
+    keep = (
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "VIRTUAL_ENV",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    )
+    return {name: os.environ[name] for name in keep if name in os.environ}
+
+
 class HostSession(DaemonClient):
     """One subprocess bound to one user session."""
 
@@ -115,14 +136,13 @@ class HostSession(DaemonClient):
             # `__main__` in a process of its own, so nothing else changes.
             bootstrap_policy = policy
             if sys.platform == "win32" and "low-integrity" not in plan.mechanism:
-                bootstrap_policy = replace(policy, windows_lower_integrity=False)
+                bootstrap_policy = replace(bootstrap_policy, windows_lower_integrity=False)
+            if sys.platform == "darwin" and plan.mechanism != "sandbox-exec":
+                bootstrap_policy = replace(bootstrap_policy, macos_sandbox_exec=False)
             entry.write_text(render_bootstrap(bootstrap_policy, self._script_path), encoding="utf-8")
 
-        env = dict(os.environ)
+        env = _base_environment()
         env["MPLBACKEND"] = "Agg"
-        # The child inherits our interpreter but must not inherit our import
-        # path assumptions: it only ever needs the third-party analysis stack.
-        env.pop("PYTHONSTARTUP", None)
         # Matplotlib, fontconfig and pip cache under the user's home, which no
         # writable root covers -- so an unredirected child fails on `import
         # matplotlib`, before any generated code exists.

@@ -761,3 +761,62 @@ class SandboxSelfTestResponse(BaseModel):
     #: What the child reported applying to itself, read back from the runtime.
     applied: dict[str, Any] = Field(default_factory=dict)
     capability: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowStepSpec(BaseModel):
+    id: str
+    name: str
+    action: str = "analyze"
+    payload: dict[str, Any] = Field(default_factory=dict)
+    depends_on: list[Any] = Field(default_factory=list)
+    max_retries: int = 0
+    timeout_s: float = 0.0
+    depends_on_mode: str = "all"
+
+
+class WorkflowCreateRequest(BaseModel):
+    name: str = Field(default="Autonomous Analysis", max_length=160)
+    goal: str = Field(min_length=1, max_length=4000)
+    steps: list[WorkflowStepSpec] | None = None
+    require_approval: bool = False
+    background: bool = True
+
+
+class WorkflowRunResponse(BaseModel):
+    id: str
+    session_id: str
+    name: str
+    goal: str
+    status: str
+    data_mode: str
+    error: str | None = None
+    created_at: float
+    updated_at: float
+    dag: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkflowListResponse(BaseModel):
+    runs: list[WorkflowRunResponse] = Field(default_factory=list)
+
+
+class SwarmTreeResponse(BaseModel):
+    session_id: str
+    agents: list[dict[str, Any]] = Field(default_factory=list)
+    mailbox: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SQLQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=20_000)
+    connection_id: str | None = None
+    limit: int = Field(default=1000, ge=1, le=50_000)
+    save_as: str | None = None
+
+
+class SQLQueryResponse(BaseModel):
+    columns: list[str]
+    rows: list[dict[str, Any]]
+    row_count: int
+    truncated: bool
+    source: str
+    table_key: str | None = None
+    summary: str = ""

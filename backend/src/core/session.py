@@ -762,6 +762,9 @@ class Session:
         # funnels through (`drop`, `reap_expired`, `_enforce_capacity`), so
         # it is where abandoning it belongs.
         consent_broker.abandon(self.id)
+        from src.core.agent.swarm import subagent_manager
+
+        subagent_manager.forget_session(self.id)
         # Any subagent still alive at session end (a turn cancelled mid-fan-out,
         # a crash) would otherwise leak its process/container until this
         # process exits, since a subagent never appears in `SessionManager`.
@@ -771,6 +774,9 @@ class Session:
         runtime_backend.forget_capabilities(self.id)
         usage_ledger.forget(self.id)
         db_mgr.delete_session_data(self.id)
+        from src.api.deps import release_turn_lock
+
+        release_turn_lock(self.id)
         with self._lock:
             self.datasets.clear()
             self.documents.clear()

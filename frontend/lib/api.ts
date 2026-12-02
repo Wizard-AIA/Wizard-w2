@@ -31,7 +31,10 @@ import type {
   SkillInstallPreview,
   SkillListResponse,
   SkillUpdateResult,
+  SQLQueryResponse,
+  SwarmTreeResponse,
   UsageTotals,
+  WorkflowRun,
   WorkspaceFileEntry,
 } from "./types"
 import { createSessionRecovery, isReplayable, isSessionGone } from "./session-recovery"
@@ -40,6 +43,21 @@ export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000"
 
 const SESSION_STORAGE_KEY = "wizard.session-id"
+const API_KEY_STORAGE_KEY = "wizard.api-key"
+
+export function getStoredApiKey(): string | null {
+  if (typeof window !== "undefined") {
+    const stored = window.localStorage.getItem(API_KEY_STORAGE_KEY)
+    if (stored) return stored
+  }
+  return process.env.NEXT_PUBLIC_API_KEY || null
+}
+
+export function storeApiKey(key: string): void {
+  if (typeof window === "undefined") return
+  if (key) window.localStorage.setItem(API_KEY_STORAGE_KEY, key)
+  else window.localStorage.removeItem(API_KEY_STORAGE_KEY)
+}
 
 export function getStoredSessionId(): string | null {
   if (typeof window === "undefined") return null
@@ -140,7 +158,10 @@ const recoverSession = createSessionRecovery(
     clear: clearStoredSessionId,
   },
   async () => {
-    const response = await fetch(`${API_BASE_URL}/api/session`, { method: "POST" })
+    const headers = new Headers()
+    const apiKey = getStoredApiKey()
+    if (apiKey) headers.set("X-API-Key", apiKey)
+    const response = await fetch(`${API_BASE_URL}/api/session`, { method: "POST", headers })
     if (!response.ok) {
       const error = await extractError(response)
       throw new ApiError(error.message, response.status, error.code)
@@ -149,10 +170,12 @@ const recoverSession = createSessionRecovery(
   },
 )
 
-async function request<T>(path: string, init: RequestInit = {}, replayed = false): Promise<T> {
+export async function requestRaw(path: string, init: RequestInit = {}, replayed = false): Promise<Response> {
   const headers = new Headers(init.headers)
   const sessionId = getStoredSessionId()
   if (sessionId) headers.set("X-Session-Id", sessionId)
+  const apiKey = getStoredApiKey()
+  if (apiKey) headers.set("X-API-Key", apiKey)
   if (init.body && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json")
   }
@@ -166,10 +189,6 @@ async function request<T>(path: string, init: RequestInit = {}, replayed = false
   if (!response.ok) {
     const error = await extractError(response)
     if (sessionId && isSessionGone(response.status, error)) {
-      // The backend restarted and forgot this tab's session. Reads are replayed
-      // once on a fresh session, so a tab left open across an upgrade heals
-      // itself. Writes are not: they would land in an empty session and hide
-      // that the user's data is gone, so they surface the error instead.
       if (!replayed && isReplayable(init.method)) {
         let recovered = false
         try {
@@ -178,14 +197,17 @@ async function request<T>(path: string, init: RequestInit = {}, replayed = false
         } catch {
           // fall through and report the original error
         }
-        if (recovered) return request<T>(path, init, true)
+        if (recovered) return requestRaw(path, init, true)
       }
-      // Only drop the id that just failed: the chat socket may already have
-      // stored a newer one, and wiping that would orphan the live session.
       if (getStoredSessionId() === sessionId) clearStoredSessionId()
     }
     throw new ApiError(error.message, response.status, error.code)
   }
+  return response
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await requestRaw(path, init)
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
 }
@@ -580,14 +602,50 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ token }),
     }),
+
+  // ------------------------------------------------------------------ //
+  // Autonomous Workflows, Sub-Agent Swarm & Read-Only SQL
+  // ------------------------------------------------------------------ //
+  listWorkflows: () => request<{ runs: WorkflowRun[] }>("/api/workflows"),
+
+  createWorkflow: (body: { name?: string; goal: string; require_approval?: boolean; background?: boolean }) =>
+    request<WorkflowRun>("/api/workflows", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  getWorkflow: (runId: string) => request<WorkflowRun>(`/api/workflows/${encodeURIComponent(runId)}`),
+
+  pauseWorkflow: (runId: string) =>
+    request<WorkflowRun>(`/api/workflows/${encodeURIComponent(runId)}/pause`, { method: "POST" }),
+
+  resumeWorkflow: (runId: string, background = true) =>
+    request<WorkflowRun>(`/api/workflows/${encodeURIComponent(runId)}/resume?background=${background}`, {
+      method: "POST",
+    }),
+
+  cancelWorkflow: (runId: string) =>
+    request<WorkflowRun>(`/api/workflows/${encodeURIComponent(runId)}/cancel`, { method: "POST" }),
+
+  swarmTree: () => request<SwarmTreeResponse>("/api/workflows/swarm/tree"),
+
+  runSql: (body: { query: string; connection_id?: string; limit?: number; save_as?: string }) =>
+    request<SQLQueryResponse>("/api/workflows/sql", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 }
 
 /** Absolute URL for a file in the current session's workspace. */
 export function workspaceFileUrl(path: string, bustCache = false): string {
+  const encodedPath = path
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")
   const suffix = bustCache ? `?t=${Date.now()}` : ""
   const session = getStoredSessionId()
-  const sessionParam = session ? `${bustCache ? "&" : "?"}session=${session}` : ""
-  return `${API_BASE_URL}/api/workspace/file/${path}${suffix}${sessionParam}`
+  const sessionParam = session ? `${bustCache ? "&" : "?"}session=${encodeURIComponent(session)}` : ""
+  return `${API_BASE_URL}/api/workspace/file/${encodedPath}${suffix}${sessionParam}`
 }
 
 /**
@@ -599,12 +657,12 @@ export function workspaceFileUrl(path: string, bustCache = false): string {
  */
 export function exportUrl(messageId: number, format: "script" | "notebook"): string {
   const session = getStoredSessionId()
-  const sessionParam = session ? `&session=${session}` : ""
+  const sessionParam = session ? `&session=${encodeURIComponent(session)}` : ""
   return `${API_BASE_URL}/api/export/${messageId}?format=${format}${sessionParam}`
 }
 
 export function websocketUrl(): string {
   const base = API_BASE_URL.replace(/^http/, "ws")
   const session = getStoredSessionId()
-  return `${base}/ws/chat${session ? `?session=${session}` : ""}`
+  return `${base}/ws/chat${session ? `?session=${encodeURIComponent(session)}` : ""}`
 }

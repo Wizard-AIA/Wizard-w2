@@ -6,6 +6,27 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ## [Unreleased]
 
+### Added
+- **Durable Workflow DAG Engine (`core/workflows/engine.py`) and `/api/workflows`**:
+  `ExecutionDAG` (`core/agent/dag.py`) now supports serializable `EdgePredicate`
+  transitions, per-node retries/timeouts, mid-run `apply_patch` adaptation,
+  `ConsentBroker` gate pauses, SQLite persistence (`workflow_runs`,
+  `workflow_nodes`), and live SSE event streaming over `SessionEventBus`.
+- **Hierarchical Sub-Agent Swarm & Shared Mailbox (`core/agent/swarm.py`)**:
+  Typed specialist roles (`profiler`, `sql_analyst`, `modeler`, `visualizer`,
+  `critic`, `researcher`), inheritable `SubagentBudget` depth/child limits,
+  RAM-aware concurrency throttling for non-co-resident local models, and
+  conflict-serialized `ConsentBroker` approval locks.
+- **Federated Read-Only SQL & Hybrid RAG**: `core/tools/sql_tool.py` adds
+  AST-validated read-only `SELECT`/`WITH`/`EXPLAIN` queries over session tables
+  (DuckDB with SQLite fallback) and saved connectors; `ContextRetriever` now
+  fuses dense and lexical scores via Reciprocal Rank Fusion and optional
+  cross-encoder reranking.
+- **Headless CLI & UI Workflow Controls**: Added `wizard run` and
+  `wizard workflow` CLI commands, non-blocking supervisor restart backoff with
+  healthy-uptime reset (`cli/internal/daemon/supervisor.go`), and a live
+  Workflows & Swarm panel in the frontend artifacts drawer.
+
 ### Security
 - **Next.js 16.3.8 to 16.4.3.** 16.0.0 to 16.4.0 carry an unauthenticated remote
   code execution (GHSA-2464-fhr4-w9xw, GHSA-673q-mjm6-r5xr) and an App Router
@@ -34,6 +55,22 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Security and isolation hardening**: Stripped backend environment secrets
+  from `HostSession` child processes, signalled `interrupt()` when a runtime
+  daemon execution times out, closed `CodeGuard` AST denylist gaps (`pathlib`,
+  `builtins`, `glob`, `sqlite3`, `runpy`, `httpx`, `aiohttp`, `ssl`,
+  `socketserver`, aliased `eval`/`exec`/`compile`/`__import__`, and unpacked
+  reflection args), removed dangerous builtins from daemon `exec_globals`,
+  reported actual macOS/host sandbox containment status accurately, validated
+  Docker container configs with `validate_container_config()`, and enforced
+  `X-API-Key` across read, preview, workspace, SSE, and workflow routes when
+  `API_KEY` is configured.
+- **Control-plane and persistence fixes**: Fixed multi-step self-heal
+  trajectory recording to use `retries_total`, deduplicated re-looped
+  validator/critic findings, wired `HypothesisSet` evidence transitions and
+  `check_table_grounding()`, pruned orphaned `evidence_edges`, evicted
+  disposed `session_locks`, released idempotency locks on busy 409s, and
+  enforced `grounding_ok` in `scripts/benchmark_harness/grading.py`.
 - **`import lightgbm` failed in every standard and full Docker sandbox.** Its
   wheel needs the system OpenMP runtime (`libgomp1`), which `python:slim` does
   not ship, while the capability probe still told the model lightgbm was

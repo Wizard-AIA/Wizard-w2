@@ -11,7 +11,7 @@ from src.core.reporting import reporting_engine
 from src.core.session import Session, session_manager
 
 
-router = APIRouter(prefix="/api", tags=["session"])
+router = APIRouter(prefix="/api", tags=["session"], dependencies=[Depends(require_api_key)])
 
 
 @router.post("/session", response_model=SessionResponse, dependencies=[Depends(require_api_key)])

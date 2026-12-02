@@ -781,6 +781,8 @@ export interface SessionInfo {
   usage: UsageTotals
   sandboxed: boolean
   execution_backend: ExecutionBackend
+  sandbox_detail?: string
+  permissions?: PermissionsInfo
 }
 
 /**
@@ -982,4 +984,75 @@ export interface WorkspaceFileEntry {
   size: number
   type: "image" | "plot" | "table" | "text" | "file"
   modified_at: number
+}
+
+export interface WorkflowNodeSpec {
+  id: string
+  name: string
+  action: string
+  payload: Record<string, unknown>
+  status: "pending" | "running" | "paused" | "completed" | "failed" | "skipped"
+  result?: unknown
+  error?: string | null
+  started_at?: number | null
+  finished_at?: number | null
+  max_retries?: number
+  retries?: number
+}
+
+export interface WorkflowRun {
+  id: string
+  session_id: string
+  name: string
+  goal: string
+  status: "pending" | "running" | "paused" | "completed" | "failed" | "cancelled"
+  data_mode: string
+  error?: string | null
+  created_at: number
+  updated_at: number
+  dag: {
+    nodes: Record<string, WorkflowNodeSpec>
+    edges: { source_id: string; target_id: string; predicate?: { kind: string; value?: string | null } }[]
+  }
+}
+
+export interface SwarmAgentRecord {
+  id: string
+  session_id: string
+  parent_id: string
+  role: string
+  goal: string
+  depth: number
+  status: string
+  started_at: number
+  finished_at?: number | null
+  iterations: number
+  summary: string
+  error?: string | null
+}
+
+export interface SwarmMailboxMessage {
+  id: string
+  sender_id: string
+  sender_role: string
+  kind: string
+  content: string
+  data: Record<string, unknown>
+  at: number
+}
+
+export interface SwarmTreeResponse {
+  session_id: string
+  agents: SwarmAgentRecord[]
+  mailbox: SwarmMailboxMessage[]
+}
+
+export interface SQLQueryResponse {
+  columns: string[]
+  rows: Record<string, unknown>[]
+  row_count: number
+  truncated: boolean
+  source: string
+  table_key?: string | null
+  summary: string
 }

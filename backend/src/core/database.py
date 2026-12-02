@@ -193,6 +193,36 @@ SCHEMA_STATEMENTS = (
         replayed_at TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS workflow_runs (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        status TEXT NOT NULL,
+        data_mode TEXT NOT NULL DEFAULT 'local-only',
+        spec TEXT NOT NULL,
+        error TEXT,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS workflow_nodes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempt INTEGER DEFAULT 0,
+        result TEXT,
+        error TEXT,
+        started_at REAL,
+        finished_at REAL,
+        UNIQUE(run_id, node_id)
+    )
+    """,
 )
 
 INDEX_STATEMENTS = (
@@ -216,6 +246,8 @@ INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_session ON analysis_runs(session_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_analysis_state_time ON analysis_state(timestamp)",
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_time ON analysis_runs(created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_workflow_runs_session ON workflow_runs(session_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_workflow_nodes_run ON workflow_nodes(run_id, node_id)",
 )
 
 # Columns added after the initial release, applied idempotently on boot.
@@ -1061,6 +1093,11 @@ class DatabaseManager:
                 conn.execute("DELETE FROM evidence_nodes WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM evidence_edges WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM analysis_runs WHERE session_id = ?", (session_id,))
+                conn.execute(
+                    "DELETE FROM workflow_nodes WHERE run_id IN (SELECT id FROM workflow_runs WHERE session_id = ?)",
+                    (session_id,),
+                )
+                conn.execute("DELETE FROM workflow_runs WHERE session_id = ?", (session_id,))
         except Exception as e:
             logger.error("Failed to delete session data", error=str(e))
 
@@ -1268,6 +1305,21 @@ class DatabaseManager:
                 ]:
                     cur = conn.execute(f"DELETE FROM {table} WHERE {col} < ?", (cutoff,))
                     deleted[table] = int(cur.rowcount or 0)
+                edge_cur = conn.execute(
+                    "DELETE FROM evidence_edges"
+                    " WHERE NOT EXISTS ("
+                    "   SELECT 1 FROM evidence_nodes n"
+                    "   WHERE n.session_id = evidence_edges.session_id"
+                    "     AND COALESCE(n.message_id, -1) = COALESCE(evidence_edges.message_id, -1)"
+                    "     AND n.node_id = evidence_edges.source"
+                    " ) OR NOT EXISTS ("
+                    "   SELECT 1 FROM evidence_nodes n"
+                    "   WHERE n.session_id = evidence_edges.session_id"
+                    "     AND COALESCE(n.message_id, -1) = COALESCE(evidence_edges.message_id, -1)"
+                    "     AND n.node_id = evidence_edges.target"
+                    " )"
+                )
+                deleted["evidence_edges"] = int(edge_cur.rowcount or 0)
             logger.info("Pruned old analysis data", days=days, deleted=deleted)
         except Exception as e:
             logger.error("Failed to prune old analysis data", error=str(e))
@@ -1368,6 +1420,167 @@ class DatabaseManager:
                 ).fetchall()
             return [{"rowid": r["rowid"], "score": -r["rank"]} for r in rows]
         except Exception:
+            return []
+
+    # ------------------------------------------------------------------ #
+    # Workflow Runs & Nodes
+    # ------------------------------------------------------------------ #
+    def save_workflow_run(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        name: str,
+        goal: str,
+        status: str,
+        data_mode: str,
+        spec: dict[str, Any],
+        error: str | None = None,
+        created_at: float | None = None,
+        updated_at: float | None = None,
+    ) -> None:
+        now = time.time()
+        created = created_at if created_at is not None else now
+        updated = updated_at if updated_at is not None else now
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO workflow_runs (id, session_id, name, goal, status, data_mode, spec, error, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        status = excluded.status,
+                        spec = excluded.spec,
+                        error = excluded.error,
+                        updated_at = excluded.updated_at
+                    """,
+                    (run_id, session_id, name, goal, status, data_mode, json.dumps(spec), error, created, updated),
+                )
+        except Exception as e:
+            logger.error("Failed to save workflow run", run_id=run_id, error=str(e))
+
+    def get_workflow_run(self, run_id: str) -> dict[str, Any] | None:
+        try:
+            with self._read() as conn:
+                row = conn.execute("SELECT * FROM workflow_runs WHERE id = ?", (run_id,)).fetchone()
+                if not row:
+                    return None
+                return {
+                    "id": row["id"],
+                    "session_id": row["session_id"],
+                    "name": row["name"],
+                    "goal": row["goal"],
+                    "status": row["status"],
+                    "data_mode": row["data_mode"],
+                    "spec": json.loads(row["spec"]),
+                    "error": row["error"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                }
+        except Exception as e:
+            logger.error("Failed to fetch workflow run", run_id=run_id, error=str(e))
+            return None
+
+    def list_workflow_runs(self, session_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        try:
+            with self._read() as conn:
+                if session_id:
+                    rows = conn.execute(
+                        "SELECT * FROM workflow_runs WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
+                        (session_id, limit),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM workflow_runs ORDER BY created_at DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                return [
+                    {
+                        "id": row["id"],
+                        "session_id": row["session_id"],
+                        "name": row["name"],
+                        "goal": row["goal"],
+                        "status": row["status"],
+                        "data_mode": row["data_mode"],
+                        "spec": json.loads(row["spec"]),
+                        "error": row["error"],
+                        "created_at": row["created_at"],
+                        "updated_at": row["updated_at"],
+                    }
+                    for row in rows
+                ]
+        except Exception as e:
+            logger.error("Failed to list workflow runs", error=str(e))
+            return []
+
+    def upsert_workflow_node(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        name: str,
+        action: str,
+        status: str,
+        attempt: int = 0,
+        result: Any = None,
+        error: str | None = None,
+        started_at: float | None = None,
+        finished_at: float | None = None,
+    ) -> None:
+        try:
+            serialized_result = None if result is None else json.dumps(result, default=str)
+            with self._write() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO workflow_nodes
+                        (run_id, node_id, name, action, status, attempt, result, error, started_at, finished_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, node_id) DO UPDATE SET
+                        status = excluded.status,
+                        attempt = excluded.attempt,
+                        result = excluded.result,
+                        error = excluded.error,
+                        started_at = COALESCE(excluded.started_at, workflow_nodes.started_at),
+                        finished_at = excluded.finished_at
+                    """,
+                    (run_id, node_id, name, action, status, attempt, serialized_result, error, started_at, finished_at),
+                )
+        except Exception as e:
+            logger.error("Failed to upsert workflow node", run_id=run_id, node_id=node_id, error=str(e))
+
+    def list_workflow_nodes(self, run_id: str) -> list[dict[str, Any]]:
+        try:
+            with self._read() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM workflow_nodes WHERE run_id = ? ORDER BY id ASC",
+                    (run_id,),
+                ).fetchall()
+                nodes: list[dict[str, Any]] = []
+                for row in rows:
+                    raw_res = row["result"]
+                    parsed_res = None
+                    if raw_res is not None:
+                        try:
+                            parsed_res = json.loads(raw_res)
+                        except json.JSONDecodeError:
+                            parsed_res = raw_res
+                    nodes.append(
+                        {
+                            "run_id": row["run_id"],
+                            "node_id": row["node_id"],
+                            "name": row["name"],
+                            "action": row["action"],
+                            "status": row["status"],
+                            "attempt": row["attempt"],
+                            "result": parsed_res,
+                            "error": row["error"],
+                            "started_at": row["started_at"],
+                            "finished_at": row["finished_at"],
+                        }
+                    )
+                return nodes
+        except Exception as e:
+            logger.error("Failed to list workflow nodes", run_id=run_id, error=str(e))
             return []
 
 

@@ -20,7 +20,7 @@ from src.api.schemas import WorkspaceFile, WorkspaceListing
 from src.core.session import Session
 
 
-router = APIRouter(prefix="/api/workspace", tags=["workspace"])
+router = APIRouter(prefix="/api/workspace", tags=["workspace"], dependencies=[Depends(require_api_key)])
 
 PROTECTED_FILES = {"dataset.csv", "dataset.feather", "dataset.parquet"}
 

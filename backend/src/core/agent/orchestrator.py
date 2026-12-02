@@ -72,6 +72,7 @@ from src.core.agent.grounding import (
     assumptions_from_code,
     assumptions_from_profile,
     check_grounding,
+    check_table_grounding,
 )
 from src.core.agent.routing import (
     Complexity,
@@ -84,6 +85,7 @@ from src.core.agent.routing import (
     escalate,
     route_turn,
 )
+from src.core.agent.swarm import subagent_manager
 from src.core.agent.trace import TurnTrace
 from src.core.analysis import competing, confidence, critic, stopping, understanding
 from src.core.analysis.objective import AnalyticalObjective
@@ -94,6 +96,7 @@ from src.core.analysis.validation.registry import cache_key as validation_cache_
 from src.core.data_mode import should_redact, tool_allowed, tool_refusal
 from src.core.execution import CodeExecutor, ExecutionResult
 from src.core.feedback_store import FeedbackStore
+from src.core.infra.session_bus import session_bus
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
 from src.core.llm.generation import resolve_generation
 from src.core.llm.provider import DataModeViolation, LLMUnavailableError
@@ -501,29 +504,35 @@ class AnalysisOrchestrator:
             await self._refuse(state, emitter, unattended_reason(category, subject))
             return False
 
-        resume_phase = state.phase
-        state.phase = Phase.AWAITING_APPROVAL
-        decision = await consent_broker.ask(
-            session.id,
-            ConsentRequest(category=category, subject=subject, prompt=prompt, detail=detail),
-            emitter,
-            timeout=settings.AGENT_CONSENT_TIMEOUT,
-        )
-        # Back to whatever the turn was doing, not to a fixed phase: this gate is
-        # reached from planning and from execution alike.
-        state.phase = resume_phase
+        root_session_id = getattr(getattr(session, "_parent", None), "id", session.id)
+        async with subagent_manager.consent_lock_for(root_session_id, category, subject):
+            if permissions.granted(category, subject):
+                record("previously_granted")
+                return True
 
-        if not decision.approved:
-            record("denied")
-            reason = decision.reason or denial_reason(category, subject, asked=True)
-            await self._refuse(state, emitter, reason)
-            return False
+            resume_phase = state.phase
+            state.phase = Phase.AWAITING_APPROVAL
+            decision = await consent_broker.ask(
+                session.id,
+                ConsentRequest(category=category, subject=subject, prompt=prompt, detail=detail),
+                emitter,
+                timeout=settings.AGENT_CONSENT_TIMEOUT,
+            )
+            # Back to whatever the turn was doing, not to a fixed phase: this gate is
+            # reached from planning and from execution alike.
+            state.phase = resume_phase
 
-        # Remembered for the rest of the session, so an investigation that needs
-        # the same library at iterations 4, 5 and 6 asks once rather than thrice.
-        permissions.grant(category, subject)
-        record("approved")
-        return True
+            if not decision.approved:
+                record("denied")
+                reason = decision.reason or denial_reason(category, subject, asked=True)
+                await self._refuse(state, emitter, reason)
+                return False
+
+            # Remembered for the rest of the session, so an investigation that needs
+            # the same library at iterations 4, 5 and 6 asks once rather than thrice.
+            permissions.grant(category, subject)
+            record("approved")
+            return True
 
     async def _refuse(self, state: RunState, emitter: Emitter | None, reason: str) -> None:
         state.warnings.append(reason)
@@ -724,6 +733,10 @@ class AnalysisOrchestrator:
         state.trace.mode = mode
         started = time.monotonic()
         session.begin_turn()
+        session_bus.publish(
+            session.id,
+            {"type": "turn_started", "session_id": session.id, "instruction": instruction[:200], "mode": mode},
+        )
         try:
             result = await self._run(
                 state,
@@ -750,6 +763,16 @@ class AnalysisOrchestrator:
             instruction=state.instruction,
         )
         self._log_trace(state, result.status, started)
+        session_bus.publish(
+            session.id,
+            {
+                "type": "turn_finished",
+                "session_id": session.id,
+                "status": result.status,
+                "iterations": result.iterations,
+                "elapsed_ms": result.elapsed_ms,
+            },
+        )
         return result
 
     @staticmethod
@@ -1833,6 +1856,7 @@ class AnalysisOrchestrator:
 
         group = f"parallel-{state.iterations_used}"
         inprocess = runtime_backend.active_backend() == "inprocess"
+        sequential = inprocess or subagent_manager.recommended_concurrency(session, len(subgoals)) == 1
         # The child id is qualified by `group`, not just the branch label: a
         # second `parallel` decision later in the same turn reuses "sub1",
         # and an unqualified id would collide with the first branch's still
@@ -1849,7 +1873,7 @@ class AnalysisOrchestrator:
             return await self._run_subagent(state, session, emitter, branch, child_id, subgoal, child_budget)
 
         results: list[SubagentResult | BaseException | None]
-        if inprocess:
+        if sequential:
             # inprocess has no per-call isolation (a single, process-global
             # matplotlib/pyplot state, among other things) -- it is dev/test
             # only, so branches run one at a time through the identical code
@@ -2585,6 +2609,8 @@ class AnalysisOrchestrator:
         completeness = handle.profile.get("global_quality", {}).get("completeness_score") if handle else None
         row_count = len(session.df) if session.df is not None else None
         route_verdict = state.analysis.route_comparisons[-1]["verdict"] if state.analysis.route_comparisons else None
+        AnalysisOrchestrator._sync_plan_hypotheses(state)
+        AnalysisOrchestrator._update_hypotheses(state, status)
         unresolved = (
             len(state.analysis.open_questions)
             + sum(1 for entry in state.analysis.critic_findings if entry["severity"] == "error")
@@ -2645,8 +2671,10 @@ class AnalysisOrchestrator:
             if cached is None:
                 cached = [finding.to_dict() for finding in run_validators(ctx, state.tier)]
                 session.cache_validations(key, cached)
-            state.analysis.validations.extend(cached)
-            state.warnings.extend(finding["message"] for finding in cached if finding["severity"] != "info")
+            state.analysis.validations = list(cached)
+            for finding in cached:
+                if finding["severity"] != "info" and finding["message"] not in state.warnings:
+                    state.warnings.append(finding["message"])
         except Exception as exc:
             logger.error("Could not run validators", error=str(exc))
 
@@ -2660,8 +2688,8 @@ class AnalysisOrchestrator:
         """
         try:
             findings = critic.critique(ctx)
+            state.analysis.critic_findings = [finding.to_dict() for finding in findings]
             for finding in findings:
-                state.analysis.critic_findings.append(finding.to_dict())
                 if finding.severity == "error":
                     question = f"{finding.category}: {finding.message}"
                     if question not in state.analysis.open_questions:
@@ -2877,7 +2905,28 @@ class AnalysisOrchestrator:
         if not state.answer:
             state.answer = state.output or "The analysis completed but produced no output."
 
-        await self._check_grounding(state, emitter)
+        await self._check_grounding(state, emitter, session=session)
+
+    @staticmethod
+    def _update_hypotheses(state: RunState, verification_status: str) -> None:
+        """Transitions plan hypotheses using real verification and critic outcomes."""
+        hyps = state.analysis.hypotheses
+        if not hyps.items:
+            return
+        evidence_id = state.analysis.evidence.last("validation") or state.analysis.evidence.last("execution")
+        critic_errors = [entry for entry in state.analysis.critic_findings if entry.get("severity") == "error"]
+        for hyp in hyps.items.values():
+            if evidence_id:
+                if verification_status == "verified" and not critic_errors:
+                    hyps.record_evidence(hyp.id, evidence_id, supports=True)
+                elif verification_status == "mismatch" or critic_errors:
+                    hyps.record_evidence(hyp.id, evidence_id, supports=False)
+            if verification_status == "verified" and not critic_errors:
+                hyps.set_status(hyp.id, "supported")
+            elif verification_status == "mismatch" or critic_errors:
+                hyps.set_status(hyp.id, "unresolved")
+            elif hyp.status == "untested":
+                hyps.set_status(hyp.id, "inconclusive")
 
     @staticmethod
     def _sync_plan_hypotheses(state: RunState) -> None:
@@ -2886,7 +2935,7 @@ class AnalysisOrchestrator:
             if not any(item.statement == statement for item in state.analysis.hypotheses.items.values()):
                 state.analysis.hypotheses.add("primary", statement)
 
-    async def _check_grounding(self, state: RunState, emitter: Emitter | None):
+    async def _check_grounding(self, state: RunState, emitter: Emitter | None, session: Session | None = None):
         """Flags figures in the answer that were never actually computed.
 
         This reports; it does not edit. Rewriting model output after the fact is
@@ -2911,6 +2960,17 @@ class AnalysisOrchestrator:
                 checked=state.grounding.checked,
                 ungrounded=len(state.grounding.ungrounded),
             )
+
+        if session is not None and session.tables:
+            table_check = check_table_grounding(state.answer, list(session.tables.values()))
+            if table_check.get("tables_found", 0) > 0 and not table_check.get("grounded", True):
+                table_warn = (
+                    "One or more cells in the answer's Markdown table could not be matched to loaded DataFrames "
+                    f"(ratio={table_check.get('grounding_ratio', 0.0):.2f})."
+                )
+                if table_warn not in state.warnings:
+                    state.warnings.append(table_warn)
+                    await emit(emitter, EventType.WARNING, content=table_warn)
 
     @staticmethod
     def _record_claim_evidence(state: RunState) -> None:
@@ -2962,7 +3022,7 @@ class AnalysisOrchestrator:
             if recurring:
                 candidates.append(recurring)
 
-            if state.retry_count > 0 and state.failed_code:
+            if state.retries_total > 0 and state.failed_code:
                 recovery = await asyncio.to_thread(
                     promotion.record_recovery, state.instruction, columns, state.plan, state.code
                 )
@@ -2994,7 +3054,7 @@ class AnalysisOrchestrator:
         if state.code and not state.error and not state.blocked and self._last_code_ran_ok(state):
             semantic_cache.add(state.instruction, columns, state.code, scope=self._cache_scope(session, state.route))
 
-            if state.retry_count > 0 and state.failed_code:
+            if state.retries_total > 0 and state.failed_code:
                 try:
                     from src.core.database import db_mgr
                     from src.core.embeddings import embedding_service

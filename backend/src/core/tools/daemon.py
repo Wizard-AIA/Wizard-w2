@@ -279,7 +279,11 @@ def run_server(port=%(port)d):
     except Exception:
         sns = None
 
-    exec_globals = {"pd": pd, "np": np, "pl": pl, "plt": plt, "sns": sns, "__builtins__": __builtins__}
+    safe_builtins = dict(vars(builtins))
+    for _blocked_name in ("eval", "exec", "compile", "breakpoint"):
+        safe_builtins.pop(_blocked_name, None)
+
+    exec_globals = {"pd": pd, "np": np, "pl": pl, "plt": plt, "sns": sns, "__builtins__": safe_builtins}
     load_dataset(exec_globals, pd)
 
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -586,6 +590,12 @@ class DaemonClient:
             else:  # pragma: no cover - every concrete runtime carries a lock
                 response = self._request({"action": "execute", "code": code}, on_stdout)
         except TimeoutError:
+            # Signal the single-threaded daemon so runaway code stops rather than
+            # blocking every subsequent turn on this session.
+            try:
+                self.interrupt()
+            except Exception as exc:
+                logger.debug("Could not interrupt timed-out runtime", session=self.session_id, error=str(exc))
             return (
                 f"Error executing code:\nExecution exceeded the {settings.SANDBOX_EXEC_TIMEOUT}s time limit.",
                 None,

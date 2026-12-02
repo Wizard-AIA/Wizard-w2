@@ -101,6 +101,10 @@ func runWithEnv(env *commands.Env, cmd string, rest []string) int {
 		return commands.RunUpdate(env, rest)
 	case "skills":
 		return commands.RunSkills(env, rest)
+	case "run":
+		return commands.RunExecute(env, rest)
+	case "workflow":
+		return commands.RunWorkflow(env, rest)
 	case "__supervise":
 		// Hidden: only `wizard start` invokes this, as a detached child of
 		// itself. Not part of the documented interface -- see supervise.go.

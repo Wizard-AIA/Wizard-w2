@@ -15,9 +15,9 @@ from src.core.session import Session
 from src.core.tools import runtime as runtime_backend
 
 
-router = APIRouter(prefix="/api/sandbox", tags=["sandbox"])
+router = APIRouter(prefix="/api/sandbox", tags=["sandbox"], dependencies=[Depends(require_api_key)])
 # Jobs are not sandbox-scoped, so they get their own prefix.
-jobs_router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+jobs_router = APIRouter(prefix="/api/jobs", tags=["jobs"], dependencies=[Depends(require_api_key)])
 
 
 @router.get("/variables", response_model=VariablesResponse)

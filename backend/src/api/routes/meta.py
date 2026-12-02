@@ -262,7 +262,7 @@ def _recommended_ollama_slots_note(plan) -> str | None:
     return None
 
 
-@router.get("/api/config", response_model=ServerConfig)
+@router.get("/api/config", response_model=ServerConfig, dependencies=[Depends(require_api_key)])
 async def server_config() -> ServerConfig:
     """Everything the client needs to render the right controls."""
     host = host_info()
@@ -651,7 +651,7 @@ def _data_mode_response(session: Session) -> DataModeResponse:
     )
 
 
-@router.get("/api/data-mode", response_model=DataModeResponse)
+@router.get("/api/data-mode", response_model=DataModeResponse, dependencies=[Depends(require_api_key)])
 async def get_data_mode(session: Session = Depends(get_session)) -> DataModeResponse:
     """What this session will and will not send anywhere."""
     return _data_mode_response(session)
@@ -732,7 +732,7 @@ def _permissions_response(session: Session) -> PermissionsResponse:
     )
 
 
-@router.get("/api/permissions", response_model=PermissionsResponse)
+@router.get("/api/permissions", response_model=PermissionsResponse, dependencies=[Depends(require_api_key)])
 async def get_permissions(session: Session = Depends(get_session)) -> PermissionsResponse:
     """What this session asks about before acting."""
     return _permissions_response(session)
@@ -766,7 +766,7 @@ async def set_permissions(request: PermissionsRequest, session: Session = Depend
     return _permissions_response(session)
 
 
-@router.get("/api/providers", response_model=ProvidersResponse)
+@router.get("/api/providers", response_model=ProvidersResponse, dependencies=[Depends(require_api_key)])
 async def list_providers(session: Session = Depends(get_session)) -> ProvidersResponse:
     """Every backend, whether it has a key, and whether this mode allows it.
 
@@ -808,7 +808,7 @@ async def delete_provider_credential(
     return {"status": "removed" if removed else "not_stored", "provider": provider}
 
 
-@router.get("/api/usage", response_model=UsageResponse)
+@router.get("/api/usage", response_model=UsageResponse, dependencies=[Depends(require_api_key)])
 async def session_usage(session: Session = Depends(get_session)) -> UsageResponse:
     """Tokens and, where the price is published, spend for this session.
 
@@ -819,7 +819,7 @@ async def session_usage(session: Session = Depends(get_session)) -> UsageRespons
     return UsageResponse(**totals, local_only=session.data_mode == "local-only")
 
 
-@router.get("/api/models", response_model=ModelListResponse)
+@router.get("/api/models", response_model=ModelListResponse, dependencies=[Depends(require_api_key)])
 async def list_models(
     refresh: bool = False,
     provider: str | None = None,
@@ -858,7 +858,7 @@ async def list_models(
     )
 
 
-@router.get("/api/models/downloads", response_model=ModelDownloadsResponse)
+@router.get("/api/models/downloads", response_model=ModelDownloadsResponse, dependencies=[Depends(require_api_key)])
 async def list_downloads(provider: str | None = None) -> ModelDownloadsResponse:
     """In-flight and just-finished installs, plus whether this provider allows them.
 

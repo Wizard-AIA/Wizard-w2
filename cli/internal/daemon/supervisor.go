@@ -27,6 +27,7 @@ const (
 	DefaultMaxRestarts       = 5
 	DefaultBackoffBase       = 1 * time.Second
 	DefaultBackoffCap        = 30 * time.Second
+	DefaultHealthyReset      = 5 * time.Minute
 )
 
 // ProcessSpec is everything needed to launch one child.
@@ -62,17 +63,20 @@ type Config struct {
 	MaxRestarts       int
 	BackoffBase       time.Duration
 	BackoffCap        time.Duration
+	HealthyReset      time.Duration
 }
 
 // managed pairs one ProcessSpec with its running Child and restart/failure
 // bookkeeping.
 type managed struct {
-	spec       ProcessSpec
-	log        *RotatingWriter
-	pidPath    string
-	child      *Child
-	restarts   int
-	failStreak int
+	spec           ProcessSpec
+	log            *RotatingWriter
+	pidPath        string
+	child          *Child
+	restarts       int
+	failStreak     int
+	lastStarted    time.Time
+	restartPending bool
 }
 
 // start is transactional: m.child is only assigned once the process is both
@@ -91,6 +95,8 @@ func (m *managed) start() error {
 		return fmt.Errorf("recording pid for %s: %w", m.spec.Label, err)
 	}
 	m.child = child
+	m.lastStarted = time.Now()
+	m.restartPending = false
 	return nil
 }
 
@@ -147,30 +153,91 @@ func Run(cfg Config) error {
 	ticker := time.NewTicker(cfg.PollInterval)
 	defer ticker.Stop()
 
+	healthyReset := cfg.HealthyReset
+	if healthyReset <= 0 {
+		healthyReset = DefaultHealthyReset
+	}
+
+	backendRestartCh := make(chan struct{}, 1)
+	frontendRestartCh := make(chan struct{}, 1)
+	scheduleRestart := func(m *managed, ch chan struct{}) bool {
+		if m.restartPending {
+			return true
+		}
+		if m.restarts >= cfg.MaxRestarts {
+			return false
+		}
+		delay := nextBackoff(m.restarts, cfg.BackoffBase, cfg.BackoffCap)
+		m.restarts++
+		m.restartPending = true
+		time.AfterFunc(delay, func() {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		})
+		return true
+	}
+
+	childDone := func(m *managed) <-chan struct{} {
+		if m.restartPending || m.child == nil {
+			return nil
+		}
+		return m.child.Done()
+	}
+
 	for {
 		select {
-		case <-backend.child.Done():
+		case <-childDone(backend):
 			cause := backend.child.ExitErr()
 			if cause == nil {
 				cause = errors.New("exited")
 			}
-			if !restart(backend, cfg) {
+			if !scheduleRestart(backend, backendRestartCh) {
 				return giveUp("backend", cause, frontend)
 			}
 
-		case <-frontend.child.Done():
+		case <-backendRestartCh:
+			if _, err := os.Stat(stopPath); err == nil {
+				_ = frontend.child.Terminate(cfg.TerminateGrace)
+				cleanupAll(cfg, backend, frontend, stopPath)
+				return nil
+			}
+			if err := backend.start(); err != nil {
+				if !scheduleRestart(backend, backendRestartCh) {
+					return giveUp("backend", err, frontend)
+				}
+			}
+
+		case <-childDone(frontend):
 			cause := frontend.child.ExitErr()
 			if cause == nil {
 				cause = errors.New("exited")
 			}
-			if !restart(frontend, cfg) {
+			if !scheduleRestart(frontend, frontendRestartCh) {
 				return giveUp("frontend", cause, backend)
+			}
+
+		case <-frontendRestartCh:
+			if _, err := os.Stat(stopPath); err == nil {
+				_ = backend.child.Terminate(cfg.TerminateGrace)
+				cleanupAll(cfg, backend, frontend, stopPath)
+				return nil
+			}
+			if err := frontend.start(); err != nil {
+				if !scheduleRestart(frontend, frontendRestartCh) {
+					return giveUp("frontend", err, backend)
+				}
 			}
 
 		case <-ticker.C:
 			if _, err := os.Stat(stopPath); err == nil {
-				_ = backend.child.Terminate(cfg.TerminateGrace)
-				_ = frontend.child.Terminate(cfg.TerminateGrace)
+				if backend.child != nil {
+					_ = backend.child.Terminate(cfg.TerminateGrace)
+				}
+				if frontend.child != nil {
+					_ = frontend.child.Terminate(cfg.TerminateGrace)
+				}
 				cleanupAll(cfg, backend, frontend, stopPath)
 				return nil
 			}
@@ -183,31 +250,35 @@ func Run(cfg Config) error {
 			}
 			lastHealthCheck = time.Now()
 
-			if err := checkBackendHealth(healthClient); err != nil {
-				backend.failStreak++
-				if backend.failStreak >= cfg.FailuresToRestart {
-					backend.failStreak = 0
-					_ = backend.child.Terminate(cfg.TerminateGrace)
-					if !restart(backend, cfg) {
-						return giveUp("backend", err, frontend)
+			if !backend.restartPending {
+				if err := checkBackendHealth(healthClient); err != nil {
+					backend.failStreak++
+					if backend.failStreak >= cfg.FailuresToRestart {
+						backend.failStreak = 0
+						_ = backend.child.Terminate(cfg.TerminateGrace)
+						if !scheduleRestart(backend, backendRestartCh) {
+							return giveUp("backend", err, frontend)
+						}
 					}
+				} else {
+					backend.failStreak = 0
+					resetRestartsIfHealthy(backend, healthyReset)
 				}
-			} else {
-				backend.failStreak = 0
 			}
 
-			if cfg.FrontendAddr != "" {
+			if cfg.FrontendAddr != "" && !frontend.restartPending {
 				if !tcpReachable(cfg.FrontendAddr, 3*time.Second) {
 					frontend.failStreak++
 					if frontend.failStreak >= cfg.FailuresToRestart {
 						frontend.failStreak = 0
 						_ = frontend.child.Terminate(cfg.TerminateGrace)
-						if !restart(frontend, cfg) {
+						if !scheduleRestart(frontend, frontendRestartCh) {
 							return giveUp("frontend", errors.New("port not reachable"), backend)
 						}
 					}
 				} else {
 					frontend.failStreak = 0
+					resetRestartsIfHealthy(frontend, healthyReset)
 				}
 			}
 		}
@@ -227,19 +298,18 @@ func checkBackendHealth(client *healthcheck.Client) error {
 	return nil
 }
 
-// restart applies exponential backoff, bounded by MaxRestarts, and reports
-// whether the process is running again.
-func restart(m *managed, cfg Config) bool {
-	if m.restarts >= cfg.MaxRestarts {
-		return false
+func nextBackoff(restarts int, base, capDur time.Duration) time.Duration {
+	delay := base * time.Duration(int64(1)<<uint(restarts))
+	if capDur > 0 && delay > capDur {
+		return capDur
 	}
-	delay := cfg.BackoffBase * time.Duration(int64(1)<<uint(m.restarts))
-	if delay > cfg.BackoffCap {
-		delay = cfg.BackoffCap
+	return delay
+}
+
+func resetRestartsIfHealthy(m *managed, window time.Duration) {
+	if m.restarts > 0 && !m.lastStarted.IsZero() && time.Since(m.lastStarted) >= window {
+		m.restarts = 0
 	}
-	m.restarts++
-	time.Sleep(delay)
-	return m.start() == nil
 }
 
 func cleanupAll(cfg Config, backend, frontend *managed, stopPath string) {
