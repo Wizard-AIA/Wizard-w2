@@ -21,6 +21,7 @@ from src.core.ingest.documents import (
     is_supported_document,
     load_document,
     search_documents,
+    select_small_documents,
     supported_document_extensions,
 )
 
@@ -204,6 +205,25 @@ def test_retrieval_exposes_a_stable_citation_and_hybrid_ranking_evidence() -> No
     assert hit.citation.page_start == hit.citation.page_end == 3
     assert hit.citation.label() == "rules.md, p. 3 (chunk 5)"
     assert "lexical" in hit.methods
+
+
+def test_small_reference_documents_are_selected_in_full_within_tier_budget() -> None:
+    glossary = _document("business-terms.md", "active customer means a customer with a paid invoice.")
+    too_large = _document("handbook.md", "x" * 80)
+
+    selected = select_small_documents(
+        {glossary.name: glossary, too_large.name: too_large}, max_chars=60, max_documents=2
+    )
+
+    assert selected == [glossary]
+
+
+def test_small_document_selection_obeys_document_count_limit() -> None:
+    documents = {f"{index}.md": _document(f"{index}.md", f"Definition {index}.") for index in range(3)}
+
+    selected = select_small_documents(documents, max_chars=100, max_documents=2)
+
+    assert [document.name for document in selected] == ["0.md", "1.md"]
 
 
 def test_retrieval_metadata_and_page_filters_limit_the_citation_scope() -> None:

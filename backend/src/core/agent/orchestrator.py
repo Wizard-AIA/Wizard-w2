@@ -99,6 +99,7 @@ from src.core.execution import ExecutionResult
 from src.core.execution_output import model_safe_execution_output
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
+from src.core.ingest.documents import select_small_documents
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
 from src.core.llm.generation import resolve_generation
 from src.core.llm.provider import DataModeViolation, LLMUnavailableError
@@ -1193,6 +1194,7 @@ class AnalysisOrchestrator:
             max_columns=budget.max_columns,
             redact=self._redact_for(session, "manager"),
             skills=skills_block,
+            reference_documents=self._reference_documents(state, session, budget, "manager"),
             understanding=state.analysis.understanding,
             project_instructions=load_trusted_project_instructions(),
         )
@@ -1648,6 +1650,38 @@ class AnalysisOrchestrator:
             truncated=len(summary) > budget.observation_chars,
             chars=len(summary),
         )
+
+    def _reference_documents(self, state: RunState, session: Session, budget: TierBudget, role: str) -> str:
+        """Attached documents small enough to hand over whole.
+
+        A glossary that is only found if the manager thinks to ``consult`` it is
+        usually not found: the definition it holds changes the first answer.
+        Larger documents stay behind retrieval.
+        """
+        if not settings.CONTEXT_DOCS_ENABLED:
+            return ""
+        allowance = budget.doc_chunks * settings.CONTEXT_CHUNK_CHARS
+        # Room for the untrusted-content wrapper and source label of each one.
+        selected = select_small_documents(
+            session.documents,
+            max_chars=max(0, allowance - 300 * budget.doc_chunks),
+            max_documents=budget.doc_chunks,
+        )
+        rendered_documents: list[str] = []
+        size = 0
+        for document in selected:
+            rendered, decision = render_untrusted_context(
+                UntrustedContext(ContextKind.DOCUMENT, document.name, document.text),
+                redact_sensitive=self._redact_for(session, role),
+            )
+            if size + len(rendered) > allowance:
+                continue
+            rendered_documents.append(rendered)
+            size += len(rendered)
+            warning = f"Small reference document was quarantined: {document.name}."
+            if decision.quarantined and warning not in state.warnings:
+                state.warnings.append(warning)
+        return "".join(rendered_documents)
 
     async def _consult_skills(self, state: RunState, session: Session, emitter: Emitter | None, query: str = "") -> str:
         """Ranks the installed skills against the question and reports what matched.
@@ -2404,6 +2438,8 @@ class AnalysisOrchestrator:
             if example.get("code"):
                 example["code"] = runtime_backend.rebind_workspace_paths(example["code"], session.id)
 
+        reference_documents = self._reference_documents(state, session, budget, "worker")
+
         prompt = create_prompt(
             instruction,
             session.df,
@@ -2418,6 +2454,9 @@ class AnalysisOrchestrator:
             redact=self._redact_for(session, "worker"),
             understanding=self._ensure_understanding(state, session),
             failed_code=state.failed_code,
+            tables=session.tables,
+            active_table_key=session.active_handle.table_key if session.active_handle else None,
+            reference_documents=reference_documents,
         )
 
         raw = await llm_provider.acomplete(

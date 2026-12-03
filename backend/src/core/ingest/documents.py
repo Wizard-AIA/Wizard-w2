@@ -169,6 +169,28 @@ class ContextDocument:
         }
 
 
+def select_small_documents(
+    documents: dict[str, ContextDocument], *, max_chars: int, max_documents: int
+) -> list[ContextDocument]:
+    """Select complete documents that fit the caller's strict prompt allowance.
+
+    Oversized documents remain available to the normal retrieval path. Selection
+    follows upload order and never truncates a definition or other document.
+    """
+    if max_chars <= 0 or max_documents <= 0:
+        return []
+    selected: list[ContextDocument] = []
+    remaining = max_chars
+    for document in documents.values():
+        size = len(document.text)
+        if size <= remaining:
+            selected.append(document)
+            remaining -= size
+            if len(selected) >= max_documents:
+                break
+    return selected
+
+
 # ---------------------------------------------------------------------- #
 # Extraction
 # ---------------------------------------------------------------------- #

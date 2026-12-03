@@ -190,6 +190,8 @@ def generate_system_context(
     max_columns: int | None = None,
     redact: bool = False,
     understanding: dict[str, Any] | None = None,
+    tables: dict[str, pd.DataFrame] | None = None,
+    active_table_key: str | None = None,
 ) -> str:
     """Builds a size-bounded description of the active dataset.
 
@@ -271,8 +273,46 @@ Shape: {len(df):,} rows x {len(df.columns)} columns.
 
 <semantic_types>
 {semantic_block}
-</semantic_types>{understanding_block}{_related_tables(query, session_id, columns)}
+</semantic_types>{understanding_block}{_multi_table_hint(df, tables or {}, active_table_key, redact)}{_related_tables(query, session_id, columns)}
 </dataset_context>"""
+
+
+def _multi_table_hint(
+    active: pd.DataFrame,
+    tables: dict[str, pd.DataFrame],
+    active_table_key: str | None = None,
+    redact: bool = False,
+) -> str:
+    """List loaded tables and sample-checked shared columns without exposing values."""
+    if len(tables) < 2:
+        return ""
+    lines = ["\n<loaded_tables>", "Active table: `df`."]
+    for key, frame in tables.items():
+        active_note = " (also available as `df`)" if key == active_table_key else ""
+        lines.append(f"- `tables[{key!r}]`{active_note}")
+    for key, frame in tables.items():
+        if key == active_table_key:
+            continue
+        matches = []
+        for column in active.columns:
+            if column not in frame.columns or str(active[column].dtype) != str(frame[column].dtype):
+                continue
+            try:
+                left = set(active[column].head(200).dropna().unique())
+                right = set(frame[column].head(200).dropna().unique())
+                if left & right:
+                    matches.append(str(column))
+            except (TypeError, ValueError):
+                continue
+        if matches:
+            evidence = "sample overlap" if redact else "same name and dtype; sample values overlap"
+            lines.append(f"- Shared key-like columns with `tables[{key!r}]` ({evidence}): {', '.join(matches[:20])}.")
+    lines.append(
+        "Use `tables[...]` for the listed tables; join them when the question spans tables. "
+        "Do not answer from `df` alone when relevant data is in another table."
+    )
+    lines.append("</loaded_tables>\n")
+    return "\n".join(lines)
 
 
 def create_cleaning_prompt(df: pd.DataFrame, catalog: dict[str, Any], redact: bool = False) -> str:
@@ -443,6 +483,9 @@ def create_prompt(
     redact: bool = False,
     understanding: dict[str, Any] | None = None,
     failed_code: str | None = None,
+    tables: dict[str, pd.DataFrame] | None = None,
+    active_table_key: str | None = None,
+    reference_documents: str = "",
 ) -> str:
     """Worker prompt: turn an approved plan into executable Python."""
     # The tier's column budget, not the global one. `TierBudget.max_columns`
@@ -458,6 +501,8 @@ def create_prompt(
         max_columns=max_columns,
         redact=redact,
         understanding=understanding,
+        tables=tables,
+        active_table_key=active_table_key,
     )
 
     plan_block = f"\n<approved_plan>\n{plan}\n</approved_plan>\n" if plan else ""
@@ -555,6 +600,7 @@ Engineering Standards:
 </available_libraries>
 
 {context}
+{reference_documents}
 {plan_block}{error_block}{revision_block}{negative_block}
 <user_request>
 {instruction}
@@ -564,6 +610,7 @@ Engineering Standards:
 Write the Python code that completely satisfies the request. Return ONLY one ```python code block without any explanatory prose or conversational text.
 - Empirical Metrics Contract: When computing statistics, regressions, correlations, distributions, or triage, ALWAYS compute and `print()` the key numerical metrics (e.g. count, mean, median, std, min, max, quartiles, skewness, p-values, R-squared, effect sizes) with clear headers (e.g. `print("=== Summary Statistics ===")`).
 - Ranking Contract: If the request asks for "top N", "highest N", or "lowest N", explicitly sort by the relevant metric (`df.sort_values(by=..., ascending=...)`) before selecting the top N rows.
+- For a named period, state the date range actually used; treat an incomplete final period as incomplete. When comparing many groups, caveat that the largest gap may be chance.
 - Zero-Hallucination Column Rule: Never invent, guess, or substitute column names. If a requested column does not exist in `df` or `tables`, print that the column is missing and stop.
 </instructions>"""
 
@@ -582,6 +629,7 @@ def create_planning_prompt(
     skills: str = "",
     understanding: dict[str, Any] | None = None,
     project_instructions: str = "",
+    reference_documents: str = "",
 ) -> str:
     """Manager prompt: produce a plan, not code.
 
@@ -619,7 +667,7 @@ You are a fast analytical planner. Produce a terse, concrete, numbered implement
 </role>
 
 {context}
-{project_instructions}{skills}{bounded_history}{revision_block}
+{project_instructions}{skills}{reference_documents}{bounded_history}{revision_block}
 <user_request>
 {instruction}
 </user_request>
@@ -635,7 +683,7 @@ your plan -- you do not write Python code yourself.
 </role>
 
 {context}
-{project_instructions}{skills}{bounded_memory}{bounded_history}{revision_block}
+{project_instructions}{skills}{reference_documents}{bounded_memory}{bounded_history}{revision_block}
 <user_request>
 {instruction}
 </user_request>
