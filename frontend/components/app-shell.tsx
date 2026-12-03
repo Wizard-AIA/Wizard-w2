@@ -19,6 +19,7 @@ import { usePathname } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 
 import { AnimatedOrb } from "@/components/animated-orb"
+import { AiCleaningToggle } from "@/components/ai-cleaning-toggle"
 import { DataModeControl } from "@/components/data-mode-control"
 import { SoundToggle } from "@/components/sound-toggle"
 import { sandboxStatus } from "@/lib/sandbox-status"
@@ -54,6 +55,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     activateDataset,
     uploadDataset,
     uploading,
+    aiCleaningEnabled,
+    setAiCleaningEnabled,
     chat,
   } = useWorkspace()
 
@@ -149,6 +152,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Live Datasets Section in Sidebar */}
         <div className="flex-1 min-h-0 flex flex-col border-t border-border/60 px-2.5 py-2.5 overflow-hidden">
+          <div className="mb-2 shrink-0">
+            <AiCleaningToggle
+              checked={aiCleaningEnabled}
+              onCheckedChange={setAiCleaningEnabled}
+              compact
+            />
+          </div>
           <div className="flex items-center justify-between px-1.5 pb-1.5 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground flex items-center gap-1.5">
               <FileSpreadsheet className="h-3 w-3 text-brand" />

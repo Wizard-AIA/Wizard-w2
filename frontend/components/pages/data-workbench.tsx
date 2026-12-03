@@ -4,6 +4,7 @@ import { Check, Database, FileText, Loader2, Paperclip, Trash2, UploadCloud } fr
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { ConnectionsPanel } from "@/components/connections-panel"
+import { AiCleaningToggle } from "@/components/ai-cleaning-toggle"
 import { DataGrid } from "@/components/data-grid"
 import { PageHeader } from "@/components/page-header"
 import { api } from "@/lib/api"
@@ -34,6 +35,8 @@ export function DataWorkbench() {
     uploading,
     config,
     refreshSession,
+    aiCleaningEnabled,
+    setAiCleaningEnabled,
   } = useWorkspace()
 
   const [documents, setDocuments] = useState<DocumentSummary[]>([])
@@ -159,9 +162,10 @@ export function DataWorkbench() {
       <PageHeader
         eyebrow="Workspace"
         title="Data"
-        description="Everything loaded into this session. Files are read where they sit — nothing is uploaded off this machine."
+        description="Everything loaded into this session. Files are cleaned by rule; the optional AI pass describes the file to your configured model and takes longer."
         actions={
           <>
+            <AiCleaningToggle checked={aiCleaningEnabled} onCheckedChange={setAiCleaningEnabled} />
             <input
               ref={fileInputRef}
               type="file"

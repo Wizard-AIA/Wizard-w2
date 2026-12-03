@@ -426,7 +426,7 @@ def _toolkit_block(session_id: str | None = None) -> str:
     entries = tuple(entry for entry in TOOLKIT if all(module in available for module in entry[2]))
 
     lines = [f"- **{area}**: {libraries}" for area, libraries, _ in entries]
-    lines.append("- *Nothing else is installed. Do not import a library that is not listed above.*")
+    lines.append("- *Do not import a library that is not listed above. This lists the analysis toolkit only.*")
     return "\n".join(lines)
 
 
@@ -590,11 +590,12 @@ Translate the analytical request and plan into robust, vectorized, and flawless 
 {_toolkit_block(session_id)}
 
 Engineering Standards:
-- Write vectorized pandas or duckdb queries (`duckdb.sql('SELECT ... FROM df').df()`) rather than slow Python `for` loops over rows.
+- Write vectorized pandas queries rather than slow Python `for` loops over rows; use duckdb only when listed above.
 - For large datasets or heavy group-bys, prefer Polars lazy execution (`pl.from_pandas(df).lazy()`) when listed above.
 - Type Safety & Aggregations: Always isolate numeric columns before computing correlations, covariance, or mathematical reductions (e.g. `num_df = df.select_dtypes(include='number')` or specify `numeric_only=True` in pandas methods like `.corr()`, `.mean()`, `.median()`, `.std()`).
 - Estimator & Modeling Hygiene: Statistical and ML estimators require clean, numeric, complete matrices. Always inspect and resolve missing values (`.dropna()` or explicit imputation) and encode categorical features before fitting.
-- API Contracts: Use `scikit-learn` for predictive modeling, cross-validation, and metrics (accuracy, ROC-AUC, F1). Note that linear model coefficients are 2D arrays (shape `(1, n_features)`); flatten or index them when constructing Series or DataFrames (e.g. `pd.Series(model.coef_[0], index=features)`). Use `statsmodels.api` when formal hypothesis testing, p-values, t-statistics, or confidence intervals are required (`sm.OLS`, `sm.Logit`), as statsmodels natively provides `.summary()` and `.pvalues`. Never access non-existent attributes on estimator objects.
+- API Contracts (only for libraries listed above): Use `scikit-learn` for predictive modeling, cross-validation and metrics; its linear `coef_` is 2D for classifiers, so index it before building a Series. Use `statsmodels.api` for hypothesis tests, p-values and confidence intervals. Without them, use numpy, scipy or pandas. Never access non-existent estimator attributes.
+- Mixed dates: Parse with `pd.to_datetime(series, format='mixed', errors='coerce')` and print how many values failed to parse.
 - Defensive Schema Grounding: Reference only columns explicitly present in `<schema>`. Verify column existence in `df.columns` before indexing. Never guess, pluralize, or assume column names.
 - Avoid `SettingWithCopyWarning` by using `.copy()` or explicit `.loc[row_indexer, col_indexer]` indexing.
 </available_libraries>

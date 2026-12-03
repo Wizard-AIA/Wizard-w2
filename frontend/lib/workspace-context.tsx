@@ -3,6 +3,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react"
 
 import { api, clearStoredSessionId } from "@/lib/api"
+import {
+  AI_CLEANING_PREFERENCE_KEY,
+  loadAiCleaningPreference,
+  saveAiCleaningPreference,
+  shouldCleanDataset,
+} from "@/lib/ai-cleaning-preference"
 import type {
   Artifact,
   DatasetSummary,
@@ -23,6 +29,8 @@ interface WorkspaceContextValue {
   config: ServerConfig | null
   uploading: boolean
   uploadError: string | null
+  aiCleaningEnabled: boolean
+  setAiCleaningEnabled: (enabled: boolean) => void
 
   // Artifacts and chart panel
   panelOpen: boolean
@@ -54,6 +62,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<ServerConfig | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [aiCleaningEnabled, setAiCleaningEnabledState] = useState(false)
 
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelTab, setPanelTab] = useState<ArtifactTab>("chart")
@@ -61,6 +70,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [chartImage, setChartImage] = useState<string | null>(null)
 
   const { playSound } = useSound()
+
+  useEffect(() => {
+    setAiCleaningEnabledState(loadAiCleaningPreference())
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === AI_CLEANING_PREFERENCE_KEY || event.key === null) {
+        setAiCleaningEnabledState(loadAiCleaningPreference())
+      }
+    }
+    window.addEventListener("storage", handleStorage)
+    return () => window.removeEventListener("storage", handleStorage)
+  }, [])
+
+  const setAiCleaningEnabled = useCallback((enabled: boolean) => {
+    setAiCleaningEnabledState(enabled)
+    saveAiCleaningPreference(enabled)
+  }, [])
 
   const onArtifact = useCallback((artifact: Artifact) => {
     if (artifact.kind === "plot_html") {
@@ -112,7 +137,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setUploading(true)
       setUploadError(null)
       try {
-        await api.upload(file, clean)
+        await api.upload(file, shouldCleanDataset(clean, aiCleaningEnabled))
         await refreshSession()
         setPanelTab("data")
         setPanelOpen(true)
@@ -125,7 +150,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setUploading(false)
       }
     },
-    [playSound, refreshSession],
+    [aiCleaningEnabled, playSound, refreshSession],
   )
 
   const activateDataset = useCallback(
@@ -180,6 +205,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       config,
       uploading,
       uploadError,
+      aiCleaningEnabled,
+      setAiCleaningEnabled,
       panelOpen,
       setPanelOpen,
       panelTab,
@@ -203,6 +230,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       config,
       uploading,
       uploadError,
+      aiCleaningEnabled,
+      setAiCleaningEnabled,
       panelOpen,
       panelTab,
       chartVersion,
