@@ -16,6 +16,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from src.config import settings
 from src.core.embeddings import EmbeddingService, _RemoteEncoder, cosine_similarity
 
 
@@ -205,3 +206,21 @@ def test_hash_fallback_lexically_ranks_a_finance_rule_over_an_instruction_inject
     ranked = service.rank(query, candidates)
 
     assert ranked[0][1] == 1
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ("", "https://generativelanguage.googleapis.com/v1beta"),
+        ("http://proxy.internal:9000/v1beta/openai", "http://proxy.internal:9000/v1beta"),
+        ("http://proxy.internal:9000/google/openai/", "http://proxy.internal:9000/google"),
+    ],
+)
+def test_gemini_embeddings_go_to_the_configured_endpoint(monkeypatch, configured: str, expected: str) -> None:
+    """The host was written into the code, so `GEMINI_BASE_URL` was ignored for embeddings."""
+    monkeypatch.setattr(settings, "GEMINI_BASE_URL", configured)
+
+    url, payload = _RemoteEncoder("gemini", "gemini-embedding-001")._endpoint_and_payload(["a"])
+
+    assert url == f"{expected}/models/gemini-embedding-001:batchEmbedContents"
+    assert payload["requests"][0]["model"] == "models/gemini-embedding-001"

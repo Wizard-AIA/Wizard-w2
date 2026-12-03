@@ -109,6 +109,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   skipped AI cleaning) are shown instead of discarded.
 - The first code run of every chat was about ten seconds slower under the sandbox:
   each runtime rebuilt matplotlib's font list. It now starts with the backend's copy.
+- Gemini embeddings ignored `GEMINI_BASE_URL` and always went to Google's host.
 - Pandas 3 `.describe()` (`numeric_only`) and `to_html()` positional-argument mistakes are surfaced clearly under schema-only redaction, verification prompts receive redacted code and reference documents, and confidence refinement respects the turn deadline.
 - Exact-repeat caching and Phase 14 verification keys now cover all loaded tables, active table key, and sorted reference document state; empty or interrupted answer synthesis marks `answer_degraded` cleanly and keeps terminal responses authoritative in the UI.
 - Workflow gate approvals share the run-scoped grant key for pre-upgrade paused nodes, and unready Docker sandboxes clean up, bound ping deadlines strictly, and block execution when `HOST_SANDBOX=require`.

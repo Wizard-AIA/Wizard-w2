@@ -270,7 +270,10 @@ class _RemoteEncoder:
             model_name = self.model or "gemini-embedding-001"
             if not model_name.startswith("models/"):
                 model_name = f"models/{model_name}"
-            url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:batchEmbedContents"
+            # The native route sits beside the OpenAI-compatible one the
+            # configured URL names, so a proxy or private endpoint covers both.
+            base = settings.provider_root_url(self.provider).rstrip("/").removesuffix("/openai")
+            url = f"{base}/{model_name}:batchEmbedContents"
             requests = [{"model": model_name, "content": {"parts": [{"text": t}]}} for t in texts]
             return url, {"requests": requests}
         base = settings.provider_openai_base_url(self.provider).rstrip("/")
