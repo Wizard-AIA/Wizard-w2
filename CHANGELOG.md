@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- The planner is now told about every loaded table, not only the active one, so it can plan against the right file.
+- Under schema-only, a wrong function call (unknown, repeated or missing argument) is now named to the model, so it can correct its code instead of retrying blind.
 - Under schema-only, a failed run told the cloud model only the error type and
   a line number inside pandas, so it retried blind. It now gets the line in its
   own code and, for common failures, a fixed hint; library message text still

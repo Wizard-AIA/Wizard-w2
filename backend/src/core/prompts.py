@@ -635,6 +635,8 @@ def create_planning_prompt(
     understanding: dict[str, Any] | None = None,
     project_instructions: str = "",
     reference_documents: str = "",
+    tables: dict[str, pd.DataFrame] | None = None,
+    active_table_key: str | None = None,
 ) -> str:
     """Manager prompt: produce a plan, not code.
 
@@ -653,6 +655,8 @@ def create_planning_prompt(
         max_columns=max_columns,
         redact=redact,
         understanding=understanding,
+        tables=tables,
+        active_table_key=active_table_key,
     )
 
     revision_block = ""

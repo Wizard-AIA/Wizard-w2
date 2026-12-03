@@ -329,6 +329,17 @@ _OWN_ERROR = re.compile(
 )
 
 
+#: Python's wording for a wrong call: it names the function and a parameter, never a cell.
+_BAD_CALL = re.compile(
+    r"[\w.<>]+\(\) (?:got an unexpected keyword argument|got multiple values for argument) '(\w+)'"
+    r"|[\w.<>]+\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]+?(?=$|\.)"
+)
+
+
+def _is_value(text: str, frames: list[pd.DataFrame]) -> bool:
+    return any(frame.iloc[:, c].astype(str).eq(text).any() for frame in frames for c in range(frame.shape[1]))
+
+
 def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
     if _OWN_ERROR.fullmatch(source.strip()):
         # Withholding "`os` is not permitted" made the model import it again.
@@ -345,10 +356,14 @@ def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
     # A missing column or an undefined name is about the code, not the data.
     key = re.fullmatch(r"['\"]([^'\"\n]{1,80})['\"]", message.strip())
     if kind == "KeyError" and key:
-        if not any(frame.iloc[:, c].astype(str).eq(key[1]).any() for frame in frames for c in range(frame.shape[1])):
+        if not _is_value(key[1], frames):
             details.append(f"missing key '{key[1]}'")
     elif kind == "NameError" and (undefined := re.search(r"name '(\w+)' is not defined", message)):
         details.append(f"name '{undefined[1]}' is not defined")
+    elif kind == "TypeError" and (call := _BAD_CALL.match(message.strip())):
+        # A parameter spelled from a cell (``f(**{value: 1})``) stays withheld.
+        if not (call[1] and _is_value(call[1], frames)):
+            details.append(call[0])
     elif kind in {"AttributeError", "ModuleNotFoundError", "ImportError"}:
         attribute = re.search(r"(?:no attribute|No module named|cannot import name) '([\w.]+)'", message)
         if attribute:

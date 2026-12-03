@@ -1209,6 +1209,8 @@ class AnalysisOrchestrator:
             reference_documents=self._reference_documents(state, session, budget, "manager"),
             understanding=state.analysis.understanding,
             project_instructions=load_trusted_project_instructions(),
+            tables=session.tables,
+            active_table_key=session.active_handle.table_key if session.active_handle else None,
         )
 
         raw = await self._stream_plan(prompt, session, emitter, state)

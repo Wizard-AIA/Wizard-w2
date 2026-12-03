@@ -256,3 +256,25 @@ async def test_the_council_reviews_filtered_output_under_schema_only(monkeypatch
     )
 
     assert received and "mean revenue: 20.0" in received[0]
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "NDFrame.describe() got an unexpected keyword argument 'numeric_only'",
+        "to_html() got multiple values for argument 'index'",
+        "merge() missing 1 required positional argument: 'right'",
+    ],
+)
+def test_a_wrong_call_is_named_so_the_model_can_correct_it(detail: str, frame: pd.DataFrame) -> None:
+    """A live run retried three times on "TypeError: message withheld (line 113)"."""
+    trace = f'Traceback (most recent call last):\n  File "<string>", line 4, in <module>\nTypeError: {detail}'
+
+    assert detail in model_safe_execution_output(trace, [frame], error=True)
+
+
+def test_a_parameter_spelled_from_a_cell_stays_withheld() -> None:
+    frame = pd.DataFrame({"secret_name": ["zebulon"] * 40})
+    trace = "TypeError: dict() got an unexpected keyword argument 'zebulon'"
+
+    assert "zebulon" not in model_safe_execution_output(trace, [frame], error=True)
