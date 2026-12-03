@@ -34,6 +34,7 @@ var Commands = []commandInfo{
 	{"attach", "Run", "Follow the live logs."},
 	{"run", "Run", "Run an autonomous question or workflow headlessly against the API."},
 	{"run-follow", "Run", "Follow a running workflow SSE stream with sequence cursor replay."},
+	{"mcp", "Run", "Serve pre-authorized Wizard profiles, evidence, and workflow status over stdio MCP."},
 	{"sessions", "Manage", "List, resume, and export durable Wizard sessions."},
 	{"workflow", "Manage", "Inspect and control workflows and gates (list, status, pause, resume, cancel, gate, swarm)."},
 	{"skills", "Manage", "Install and manage skills (add, list, update, discard, remove, token)."},
