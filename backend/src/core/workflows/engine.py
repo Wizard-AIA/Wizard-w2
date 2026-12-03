@@ -85,6 +85,10 @@ def build_autonomous_dag(
     """Constructs a structured multi-stage analytical DAG for a high-level goal."""
     dag = ExecutionDAG()
     if steps:
+        node_ids = [str(item.get("id") or f"step_{idx + 1}") for idx, item in enumerate(steps)]
+        if len(node_ids) != len(set(node_ids)):
+            duplicate_ids = sorted({node_id for node_id in node_ids if node_ids.count(node_id) > 1})
+            raise ValueError(f"Workflow step IDs must be unique; duplicate IDs: {', '.join(duplicate_ids)}")
         for idx, item in enumerate(steps):
             node = DAGNode(
                 id=str(item.get("id") or f"step_{idx + 1}"),
@@ -107,15 +111,6 @@ def build_autonomous_dag(
                     dag.add_edge(str(dep), target_id)
         return dag
 
-    dag.add_node(
-        DAGNode(
-            id="profile",
-            name="Profile data & schemas",
-            action="subagent",
-            payload={"role": SpecialistRole.PROFILER.value, "goal": f"Profile available tables and risks for: {goal}"},
-        )
-    )
-    first_downstream_parent = "profile"
     if require_approval:
         dag.add_node(
             DAGNode(
@@ -129,8 +124,17 @@ def build_autonomous_dag(
                 },
             )
         )
-        dag.add_edge("profile", "approve")
-        first_downstream_parent = "approve"
+
+    dag.add_node(
+        DAGNode(
+            id="profile",
+            name="Profile data & schemas",
+            action="subagent",
+            payload={"role": SpecialistRole.PROFILER.value, "goal": f"Profile available tables and risks for: {goal}"},
+        )
+    )
+    if require_approval:
+        dag.add_edge("approve", "profile")
 
     dag.add_node(
         DAGNode(
@@ -157,7 +161,7 @@ def build_autonomous_dag(
             payload={"goal": goal},
         )
     )
-    dag.add_edge(first_downstream_parent, "investigate")
+    dag.add_edge("profile", "investigate")
     dag.add_edge("investigate", "critic", predicate=EdgePredicate(kind="on_status", value="completed"))
     dag.add_edge("investigate", "synthesize")
     dag.add_edge("critic", "synthesize", predicate=EdgePredicate(kind="always"))

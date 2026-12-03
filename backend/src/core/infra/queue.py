@@ -20,6 +20,7 @@ this process, which keeps the local-first promise intact.
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import threading
 import time
@@ -80,6 +81,7 @@ class JobQueue:
         self._lock = threading.Lock()
         self._semaphore: asyncio.Semaphore | None = None
         self._tasks: dict[str, asyncio.Task] = {}
+        self._handlers_by_job_id: dict[str, JobHandler] = {}
         self._cache = get_cache()
 
     # ------------------------------------------------------------------ #
@@ -101,6 +103,7 @@ class JobQueue:
     def submit(self, kind: str, handler: JobHandler, session_id: str | None = None) -> Job:
         """Schedules ``handler`` and returns immediately with a PENDING job."""
         job = Job(id=uuid.uuid4().hex[:16], kind=kind, session_id=session_id)
+        self._handlers_by_job_id[job.id] = handler
         self._persist(job)
 
         async def runner():
@@ -142,6 +145,8 @@ class JobQueue:
                 job.finished_at = time.time()
                 self._persist(job)
                 self._tasks.pop(job.id, None)
+                if job.status is not JobStatus.FAILED:
+                    self._handlers_by_job_id.pop(job.id, None)
 
         task = asyncio.ensure_future(runner())
         self._tasks[job.id] = task
@@ -157,13 +162,31 @@ class JobQueue:
             db_mgr.save_dead_letter(
                 job_id=job.id,
                 kind=job.kind if hasattr(job, "kind") else "unknown",
-                payload=None,
+                payload=json.dumps(job.to_dict()),
                 error=str(exc),
                 stack_trace=traceback.format_exc(),
                 retry_count=job.retry_count,
             )
         except Exception as dlq_exc:
             logger.error("dlq_persist_failed", job_id=job.id, error=str(dlq_exc))
+
+    def replay_dead_letter(self, job_id: str, entry: dict[str, Any]) -> Job:
+        """Resubmit a failed job while its original in-process handler is available."""
+        handler = self._handlers_by_job_id.get(job_id)
+        if handler is None:
+            raise LookupError(f"Original handler for dead-letter job {job_id!r} is unavailable")
+
+        try:
+            payload = json.loads(entry.get("payload") or "")
+            failed_job = Job(**{**payload, "status": JobStatus(payload["status"])})
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Dead-letter job {job_id!r} has an invalid payload") from exc
+        if failed_job.id != job_id or failed_job.kind != entry["kind"]:
+            raise ValueError(f"Dead-letter job {job_id!r} payload does not match its entry")
+
+        replay_job = self.submit(failed_job.kind, handler, session_id=failed_job.session_id)
+        self._handlers_by_job_id.pop(job_id, None)
+        return replay_job
 
     async def run_now(self, kind: str, handler: JobHandler, session_id: str | None = None) -> Job:
         """Runs a job to completion while still respecting the concurrency cap."""
@@ -318,6 +341,8 @@ class RedisJobQueue(JobQueue):
                     self._persist(job)
                     self._persist_to_redis(job)
                     self._tasks.pop(job.id, None)
+                    if job.status is not JobStatus.FAILED:
+                        self._handlers_by_job_id.pop(job.id, None)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -327,6 +352,7 @@ class RedisJobQueue(JobQueue):
     def submit(self, kind: str, handler: JobHandler, session_id: str | None = None) -> Job:
         job = Job(id=uuid.uuid4().hex[:16], kind=kind, session_id=session_id)
         self._handlers[job.id] = handler
+        self._handlers_by_job_id[job.id] = handler
         self._persist(job)
         self._persist_to_redis(job)
 

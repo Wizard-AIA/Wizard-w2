@@ -33,12 +33,12 @@ class WebSearchTool:
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=num_results))
                 return [{"title": r.get("title"), "link": r.get("href"), "snippet": r.get("body")} for r in results]
-        except ImportError:
+        except ImportError as exc:
             logger.warning("duckduckgo-search package not installed; outbound web search unavailable.")
-            return []
+            raise RuntimeError("the duckduckgo-search package is not installed") from exc
         except Exception as e:
             logger.error("DuckDuckGo search failed", error=str(e))
-            return []
+            raise RuntimeError(f"DuckDuckGo: {e}") from e
 
     def _get_mock_results(self, query: str) -> list[dict[str, Any]]:
         """Fallback mock results for development without internet/library."""

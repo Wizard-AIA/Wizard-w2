@@ -73,6 +73,44 @@ async def test_headless_workflow_with_required_gate_stays_paused() -> None:
 
 
 @pytest.mark.asyncio
+async def test_required_approval_precedes_profiler_subagent() -> None:
+    session = session_manager.create()
+    engine = WorkflowEngine()
+    profiled = False
+
+    async def profile(run, node, current_session):
+        nonlocal profiled
+        profiled = True
+        return {"profiled": True}
+
+    engine.register_handler("subagent", profile)
+    try:
+        run = engine.create_run(
+            session,
+            name="Gated profile",
+            goal="Inspect the loaded dataset",
+            dag=build_autonomous_dag("Inspect the loaded dataset", require_approval=True),
+        )
+
+        result = await engine.execute_run(run.id, session)
+
+        assert result.status == WorkflowStatus.PAUSED
+        assert result.dag.nodes["approve"].status == NodeStatus.PAUSED
+        assert result.dag.nodes["profile"].status == NodeStatus.PENDING
+        assert not profiled
+    finally:
+        session_manager.drop(session.id)
+
+
+def test_workflow_builder_rejects_duplicate_step_ids() -> None:
+    with pytest.raises(ValueError, match="duplicate IDs: repeated"):
+        build_autonomous_dag(
+            "Duplicate steps",
+            steps=[{"id": "repeated", "action": "analyze"}, {"id": "repeated", "action": "code"}],
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("profile", ["ask-always", "auto-approve"])
 async def test_approving_one_run_does_not_approve_the_next(profile: str) -> None:
     session = session_manager.create()

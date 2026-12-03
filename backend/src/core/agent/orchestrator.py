@@ -1135,6 +1135,17 @@ class AnalysisOrchestrator:
             ],
         }
         context_hash = hashlib.sha256(json.dumps(context, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        # A provider name can stay the same while its user-configured endpoint
+        # changes. Hash endpoints so credentials embedded in an endpoint URL do
+        # not become part of the cache key itself.
+        endpoint_scopes = {
+            role: hashlib.sha256(settings.provider_root_url(provider).encode("utf-8")).hexdigest()[:16]
+            for role, provider in (
+                ("manager", manager_provider),
+                ("worker", worker_provider),
+                ("vision", vision_provider),
+            )
+        }
 
         return "|".join(
             (
@@ -1153,6 +1164,8 @@ class AnalysisOrchestrator:
                 f"manager={manager_model}@{manager_provider}",
                 f"worker={worker_model}@{worker_provider}",
                 f"vision={vision_model}@{vision_provider}",
+                f"endpoints=manager:{endpoint_scopes['manager']},worker:{endpoint_scopes['worker']},"
+                f"vision:{endpoint_scopes['vision']}",
                 f"temperature={models.temperature if models.temperature is not None else 'default'}",
             )
         )
@@ -1232,7 +1245,11 @@ class AnalysisOrchestrator:
                     policy_scope=policy_scope,
                 ),
             ),
-            previous_code=previous_code if self.is_visual_revision(state.instruction, previous_code) else None,
+            previous_code=(
+                self._code_for_model(session, "manager", previous_code)
+                if self.is_visual_revision(state.instruction, previous_code)
+                else None
+            ),
             session_id=session.id,
             history=session.history_prompt(redact_sensitive=self._redact_for(session, "manager")),
             max_columns=budget.max_columns,
@@ -1396,7 +1413,9 @@ class AnalysisOrchestrator:
         except Exception as exc:
             logger.warning("Web search failed", error=str(exc))
             results = []
-            state.warnings.append(f"Web search failed ({exc}); planning continued without it.")
+            warning = f"Web search failed ({exc}); planning continued without it."
+            state.warnings.append(warning)
+            await emit(emitter, EventType.WARNING, content=warning)
 
         await emit(emitter, EventType.STEP_END, id="search", ok=bool(results), duration_ms=state.elapsed_ms)
 
@@ -1732,6 +1751,15 @@ class AnalysisOrchestrator:
                 state.warnings.append(warning)
         return "".join(rendered_documents)
 
+    async def _report_embedding_failure(self, state: RunState, emitter: Emitter | None) -> None:
+        """Says once per turn that the documents were searched without the chosen embedding model."""
+        from src.core.embeddings import embedding_service
+
+        notice = embedding_service.failure_notice()
+        if notice and notice not in state.warnings:
+            state.warnings.append(notice)
+            await emit(emitter, EventType.WARNING, content=notice)
+
     async def _consult_skills(self, state: RunState, session: Session, emitter: Emitter | None, query: str = "") -> str:
         """Ranks the installed skills against the question and reports what matched.
 
@@ -1801,6 +1829,8 @@ class AnalysisOrchestrator:
 
         query = decision.goal or state.instruction
         passages = await asyncio.to_thread(session.search_documents, query, budget.doc_chunks)
+        if session.has_documents:
+            await self._report_embedding_failure(state, emitter)
 
         sections = []
         for hit in passages:

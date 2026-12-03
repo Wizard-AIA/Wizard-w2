@@ -105,6 +105,35 @@ def test_a_failing_remote_encoder_is_dropped_rather_than_retried_each_call() -> 
     assert service._remote is None
 
 
+def test_failed_configured_remote_probe_is_exposed_without_secrets(monkeypatch) -> None:
+    service = EmbeddingService()
+    monkeypatch.setattr(settings, "EMBEDDINGS_REMOTE_ENABLED", True)
+    monkeypatch.setattr(settings, "EMBEDDING_REMOTE_MODEL", "configured-embedder")
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "ollama")
+    monkeypatch.setattr("src.config.Settings.resolve_provider", lambda _self, _provider=None: "ollama")
+    monkeypatch.setattr("src.config.Settings.provider_root_url", lambda _self, _provider=None: "http://127.0.0.1:11434")
+
+    class FailingRemote:
+        def __init__(self, provider, model):
+            self.provider = provider
+            self.model = model
+            self.last_failure = "request failed (ConnectError)"
+
+        def encode_many(self, _texts, timeout=None):
+            return None
+
+    monkeypatch.setattr("src.core.embeddings._RemoteEncoder", FailingRemote)
+
+    assert service._get_remote() is None
+
+    assert service.last_failure is not None
+    assert "ollama" in service.last_failure
+    assert "configured-embedder" in service.last_failure
+    assert "ConnectError" in service.last_failure
+    assert "keyword matching" in service.failure_notice() or "local model" in service.failure_notice()
+    assert "http://" not in service.last_failure
+
+
 def test_loopback_provider_is_allowed_when_remote_embeddings_are_disabled(monkeypatch) -> None:
     service = EmbeddingService()
     monkeypatch.setattr("src.config.settings.EMBEDDINGS_REMOTE_ENABLED", False)

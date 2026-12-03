@@ -272,6 +272,7 @@ SCHEMA_STATEMENTS = (
         data_mode TEXT NOT NULL DEFAULT 'local-only',
         data_policy TEXT NOT NULL DEFAULT '{}',
         models TEXT NOT NULL DEFAULT '{}',
+        permissions TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'active'
     )
     """,
@@ -323,6 +324,7 @@ MIGRATIONS = (
     ("working_memory", "project_id", "TEXT DEFAULT ''"),
     ("working_memory", "policy_scope", "TEXT DEFAULT ''"),
     ("schema_registry", "session_id", "TEXT"),
+    ("sessions", "permissions", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 
@@ -684,13 +686,22 @@ class DatabaseManager:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_dead_letter(self, job_id: str) -> dict | None:
+        """One unresolved entry, however old: the listing is only the newest page."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM dead_letter_jobs WHERE id = ? AND replayed_at IS NULL", (job_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
     def mark_dlq_replayed(self, job_id: str) -> None:
         with self._write() as conn:
             conn.execute("UPDATE dead_letter_jobs SET replayed_at = datetime('now') WHERE id = ?", (job_id,))
 
-    def delete_dead_letter(self, job_id: str) -> None:
+    def delete_dead_letter(self, job_id: str) -> bool:
+        """Whether there was such an entry to delete."""
         with self._write() as conn:
-            conn.execute("DELETE FROM dead_letter_jobs WHERE id = ?", (job_id,))
+            return conn.execute("DELETE FROM dead_letter_jobs WHERE id = ?", (job_id,)).rowcount > 0
 
     # ------------------------------------------------------------------ #
     # Vector serialization
@@ -1159,11 +1170,16 @@ class DatabaseManager:
                     params.append(project_id)
                 if clauses:
                     sql += " WHERE " + " AND ".join(clauses)
-                sql += " ORDER BY timestamp ASC"
                 if limit:
-                    sql += " LIMIT ?"
+                    # Bound the candidate set to recent interactions first; the
+                    # retriever then ranks that set for semantic relevance.
+                    sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
                     params.append(limit)
+                else:
+                    sql += " ORDER BY timestamp ASC"
                 rows = conn.execute(sql, params).fetchall()
+                if limit:
+                    rows.reverse()
                 return [self._memory_row(row) for row in rows]
         except Exception as e:
             logger.error("Failed to fetch working memory from database", error=str(e))
@@ -2067,20 +2083,22 @@ class DatabaseManager:
         data_mode: str,
         data_policy: dict[str, Any],
         models: dict[str, Any],
+        permissions: dict[str, Any] | None = None,
         status: str = "active",
     ) -> None:
         try:
             with self._write() as conn:
                 conn.execute(
                     """
-                    INSERT INTO sessions (id, created_at, last_seen, active_dataset, data_mode, data_policy, models, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO sessions (id, created_at, last_seen, active_dataset, data_mode, data_policy, models, permissions, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         last_seen = excluded.last_seen,
                         active_dataset = excluded.active_dataset,
                         data_mode = excluded.data_mode,
                         data_policy = excluded.data_policy,
                         models = excluded.models,
+                        permissions = excluded.permissions,
                         status = excluded.status
                     """,
                     (
@@ -2091,6 +2109,7 @@ class DatabaseManager:
                         data_mode,
                         json.dumps(data_policy),
                         json.dumps(models),
+                        json.dumps(permissions or {}),
                         status,
                     ),
                 )
@@ -2124,6 +2143,7 @@ class DatabaseManager:
                     "data_mode": row["data_mode"],
                     "data_policy": json.loads(row["data_policy"] or "{}"),
                     "models": json.loads(row["models"] or "{}"),
+                    "permissions": json.loads(row["permissions"] or "{}"),
                     "status": row["status"],
                 }
         except Exception as e:

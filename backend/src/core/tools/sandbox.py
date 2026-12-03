@@ -333,9 +333,8 @@ class SandboxPool:
         return resolve_workspace_dir(session_id)
 
     def get(self, session_id: str, create: bool = True) -> SandboxSession | None:
-        session = self._sessions.get(session_id)
-        if session is not None or not create:
-            return session
+        if not create:
+            return self._sessions.get(session_id)
 
         if not self.available:
             return None
@@ -343,7 +342,24 @@ class SandboxPool:
         with self._lock:
             session = self._sessions.get(session_id)
             if session is not None:
-                return session
+                # An execution already owns this lock, which is itself proof
+                # the session is in use. Do not wait behind it and mistake a
+                # long-running cell for a dead daemon.
+                if not session._lock.acquire(blocking=False):
+                    return session
+                try:
+                    if session._request({"action": "ping"}, timeout=1.0).get("pong") is True:
+                        return session
+                except Exception as exc:
+                    logger.warning(
+                        "Stored sandbox daemon is unresponsive; restarting",
+                        session=session_id,
+                        error=str(exc),
+                    )
+                finally:
+                    session._lock.release()
+                self._sessions.pop(session_id, None)
+                session.stop()
             session = SandboxSession(self.client, session_id, self.workspace_for(session_id))
             try:
                 self.unready.discard(session_id)

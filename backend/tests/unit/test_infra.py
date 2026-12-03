@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 
@@ -97,6 +98,37 @@ async def test_queue_records_failure_without_raising() -> None:
     job = await queue.run_now("failing", handler)
     assert job.status is JobStatus.FAILED
     assert "boom" in (job.error or "")
+
+
+async def test_dead_letter_persists_job_and_replays_through_original_handler(monkeypatch) -> None:
+    from src.core.database import db_mgr
+
+    queue = JobQueue(max_workers=1)
+    failed_job = Job(id="failed-job", kind="original-kind", session_id="session-1", status=JobStatus.FAILED)
+    failed_job.retry_count = 4
+    entries = []
+    calls = []
+
+    async def handler(job: Job) -> str:
+        calls.append((job.kind, job.session_id))
+        return "replayed"
+
+    monkeypatch.setattr(db_mgr, "save_dead_letter", lambda **entry: entries.append(entry))
+    queue._handlers_by_job_id[failed_job.id] = handler
+
+    queue._route_to_dlq(failed_job, RuntimeError("failed"))
+    persisted = json.loads(entries[0]["payload"])
+    replay_job = queue.replay_dead_letter(
+        failed_job.id, {"id": failed_job.id, "kind": failed_job.kind, "payload": entries[0]["payload"]}
+    )
+    await queue._tasks[replay_job.id]
+
+    assert persisted["id"] == failed_job.id
+    assert persisted["session_id"] == "session-1"
+    assert replay_job.kind == "original-kind"
+    assert replay_job.session_id == "session-1"
+    assert replay_job.status is JobStatus.SUCCEEDED
+    assert calls == [("original-kind", "session-1")]
 
 
 async def test_queue_enforces_concurrency_limit() -> None:

@@ -747,10 +747,8 @@ def test_data_mode_synchronization_with_active_session_and_config(client: TestCl
         os.environ["DATA_MODE"] = orig_mode
 
 
-def test_switching_to_local_only_lands_on_a_local_provider_that_has_models(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A cloud session moved to an absent LM Studio and still listed Gemini models."""
+def test_switching_to_local_only_reassigns_nothing(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every blocked role is named, and what was selected stays selected."""
     from src.config import settings
     from src.core.llm.registry import ModelInfo, ModelRegistry
 
@@ -770,11 +768,13 @@ def test_switching_to_local_only_lands_on_a_local_provider_that_has_models(
 
     chosen = client.post("/api/models", json={"manager": "gemini-2.5-flash", "manager_provider": "gemini"})
     headers = {SESSION_HEADER: chosen.json()["session_id"]}
-    assert client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers).status_code == 200
+    reply = client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers)
 
+    assert reply.status_code == 200
+    blocked = " ".join(reply.json()["blocked_roles"])
+    assert "Reasoning is set to gemini" in blocked and "Code is set to gemini" in blocked
     selected = client.get("/api/models", headers=headers).json()["selected"]
-    for role in ("manager", "worker", "vision"):
-        assert (selected[f"{role}_provider"], selected[role]) == ("ollama", "qwen3:4b")
+    assert (selected["manager_provider"], selected["manager"]) == ("gemini", "gemini-2.5-flash")
 
 
 def _remote_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -802,7 +802,7 @@ def test_local_only_refuses_picking_an_ollama_on_another_machine(
     assert "remote endpoint" in chosen.json()["detail"]
 
 
-def test_local_only_keeps_a_remote_ollama_when_no_local_provider_has_models(
+def test_local_only_keeps_a_remote_ollama_and_says_it_is_blocked(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It moved to an empty LM Studio, so the error named a provider nobody chose."""

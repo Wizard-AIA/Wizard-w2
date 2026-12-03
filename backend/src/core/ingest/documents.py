@@ -104,6 +104,7 @@ class DocumentChunk:
     index: int
     text: str
     embedding: list[float] | None = None
+    encoder_id: str = ""
     char_start: int = 0
     char_end: int = 0
     page_start: int | None = None
@@ -125,6 +126,7 @@ class DocumentChunk:
             "document": self.document,
             "index": self.index,
             "text": self.text,
+            "encoder_id": self.encoder_id,
             "char_start": self.char_start,
             "char_end": self.char_end,
             "page_start": self.page_start,
@@ -380,6 +382,7 @@ def load_document(path: Path, name: str) -> ContextDocument:
                 embeddings[i] = embedding_service.encode(body)
             except Exception:
                 pass  # lexical fallback will be used
+    encoder_id = embedding_service.encoder_id
     offset = 0
     for index, (body, emb) in enumerate(zip(chunks_text, embeddings, strict=False)):
         start = normalised.find(body, offset)
@@ -394,6 +397,7 @@ def load_document(path: Path, name: str) -> ContextDocument:
                 index=index,
                 text=body,
                 embedding=emb,
+                encoder_id=encoder_id if emb is not None else "",
                 char_start=start,
                 char_end=end,
                 page_start=min(pages) if pages else None,
@@ -437,6 +441,27 @@ class DocumentHit:
         }
 
 
+def _refresh_vectors(chunks: list[DocumentChunk]) -> None:
+    """Re-embeds chunks another encoder produced, or one nobody recorded.
+
+    Two models can share a vector width, so a stored vector is only comparable
+    when it is known to come from the active one. Kept on the chunk, so this is
+    paid once rather than on every search.
+    """
+    if not settings.FEATURE_HYBRID_RETRIEVAL:
+        return
+    embedding_service.ensure_resolved()
+    if not embedding_service.is_semantic:
+        return
+    stale = [chunk for chunk in chunks if chunk.encoder_id != embedding_service.encoder_id]
+    if not stale:
+        return
+    vectors = embedding_service.encode_many([chunk.text for chunk in stale])
+    encoder_id = embedding_service.encoder_id
+    for chunk, vector in zip(stale, vectors, strict=True):
+        chunk.embedding, chunk.encoder_id = vector, encoder_id
+
+
 def search_documents(
     documents: dict[str, ContextDocument],
     query: str,
@@ -467,11 +492,15 @@ def search_documents(
     if not chunks or not query.strip():
         return []
 
+    _refresh_vectors([chunk for _, chunk in chunks])
     candidates: list[tuple[str, np.ndarray | None]] = [
         (chunk.text, np.asarray(chunk.embedding, dtype=np.float32) if chunk.embedding is not None else None)
         for _, chunk in chunks
     ]
-    dense = embedding_service.rank(query, candidates) if settings.FEATURE_HYBRID_RETRIEVAL else []
+    encoder_ids = [chunk.encoder_id for _, chunk in chunks]
+    dense = (
+        embedding_service.rank(query, candidates, encoder_ids=encoder_ids) if settings.FEATURE_HYBRID_RETRIEVAL else []
+    )
     query_tokens = tokenize(query)
     lexical = sorted(
         ((index, lexical_overlap(query_tokens, chunk.text)) for index, (_, chunk) in enumerate(chunks)),

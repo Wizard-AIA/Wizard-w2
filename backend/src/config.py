@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -241,11 +242,11 @@ class Settings(BaseSettings):
     # URL and key fields named by the rows in `src.providers`. Keys may also come
     # from the local credential store — see `provider_api_key`.
     OPENAI_BASE_URL: str = ""
-    OPENAI_API_KEY: str = ""
+    OPENAI_API_KEY: str = Field(default="", repr=False)
     ANTHROPIC_BASE_URL: str = ""
-    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_API_KEY: str = Field(default="", repr=False)
     GEMINI_BASE_URL: str = ""
-    GEMINI_API_KEY: str = ""
+    GEMINI_API_KEY: str = Field(default="", repr=False)
 
     # ------------------------------------------------------------------ #
     # Embeddings
@@ -303,7 +304,7 @@ class Settings(BaseSettings):
     # LM Studio binds loopback only by default; enable "Serve on Local Network"
     # for the backend container to reach the host.
     LMSTUDIO_BASE_URL: str = "http://host.docker.internal:1234"
-    LMSTUDIO_API_KEY: str = ""  # LM Studio ignores it; present for proxies that don't
+    LMSTUDIO_API_KEY: str = Field(default="", repr=False)  # LM Studio ignores it; present for proxies that don't
 
     # ------------------------------------------------------------------ #
     # Where generated code runs
@@ -384,7 +385,7 @@ class Settings(BaseSettings):
     # Enterprise / Cloud API Provider Config
     API_PROVIDER: Provider = "ollama"
     GATEWAY_API_URL: str = ""
-    GATEWAY_API_KEY: str = ""
+    GATEWAY_API_KEY: str = Field(default="", repr=False)
     PLOT_FORMAT: Literal["png", "html"] = "html"
 
     # ------------------------------------------------------------------ #
@@ -654,7 +655,7 @@ class Settings(BaseSettings):
 
     # Queue / cache backends. Redis is entirely optional: when REDIS_URL is empty
     # (or the redis package is missing) an in-process implementation is used.
-    REDIS_URL: str = ""
+    REDIS_URL: str = Field(default="", repr=False)  # may carry a password
     QUEUE_MAX_WORKERS: int = 2
     BACKUPS_ENABLED: bool = True
     BACKUP_INTERVAL_HOURS: float = 24.0
@@ -664,7 +665,7 @@ class Settings(BaseSettings):
 
     # HTTP / transport security
     CORS_ALLOW_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
-    API_KEY: str = ""  # when set, every mutating route requires X-API-Key
+    API_KEY: str = Field(default="", repr=False)  # when set, every mutating route requires X-API-Key
     RATE_LIMIT_MAX_REQUESTS: int = 60
     RATE_LIMIT_WINDOW_SECONDS: int = 60
     WS_MAX_CONCURRENT_PER_IP: int = 4
@@ -698,7 +699,12 @@ class Settings(BaseSettings):
     # field default rather than fail int/float parsing at import time -- the
     # same "blank counts as unset" rule the host-sizing validator already
     # applies, just enforced before validation instead of inside one field.
-    model_config = SettingsConfigDict(env_file=(".env", "backend/.env"), extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(
+        # The test suite sets this: it must never read a developer's keys.
+        env_file=None if os.environ.get("WIZARD_NO_ENV_FILE") else (".env", "backend/.env"),
+        extra="ignore",
+        env_ignore_empty=True,
+    )
 
     @field_validator("CORS_ALLOW_ORIGINS")
     @classmethod
@@ -831,7 +837,8 @@ class Settings(BaseSettings):
             # reserves KV cache that then has to be found for every resident
             # model, which is how a laptop ends up evicting the worker to make
             # room for the manager on every iteration.
-            self.LLM_NUM_CTX = {"laptop": 8192, "server": 16384, "hpc": 32768}.get(host.profile, 8192)
+            profile = self.SYSTEM_PROFILE if self.SYSTEM_PROFILE != "auto" else host.profile
+            self.LLM_NUM_CTX = {"laptop": 8192, "server": 16384, "hpc": 32768}.get(profile, 8192)
 
         if not host.containerised:
             # `host.docker.internal` is how a container reaches its host and is

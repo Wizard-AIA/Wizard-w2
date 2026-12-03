@@ -559,6 +559,7 @@ class DaemonClient:
             truncated = False
             total_stdout_len = 0
             MAX_STDOUT_LEN = 50000
+            truncation_marker = "\n[OUTPUT TRUNCATED: Result exceeded maximum 50,000 character buffer limit]"
 
             while True:
                 header = self._recv_exactly(sock, 4, deadline=deadline)
@@ -576,15 +577,15 @@ class DaemonClient:
                         if total_stdout_len + len(chunk) > MAX_STDOUT_LEN:
                             allowed = max(0, MAX_STDOUT_LEN - total_stdout_len)
                             stdout_parts.append(chunk[:allowed])
-                            stdout_parts.append(
-                                "\n[OUTPUT TRUNCATED: Result exceeded maximum 50,000 character buffer limit]"
-                            )
+                            stdout_parts.append(truncation_marker)
+                            if on_stdout and (chunk[:allowed] + truncation_marker).strip():
+                                on_stdout(chunk[:allowed] + truncation_marker)
                             truncated = True
                         else:
                             stdout_parts.append(chunk)
                             total_stdout_len += len(chunk)
-                    if on_stdout and chunk.strip():
-                        on_stdout(chunk)
+                            if on_stdout and chunk.strip():
+                                on_stdout(chunk)
                     continue
 
                 message["stdout"] = "".join(stdout_parts) + (message.get("stdout") or "")
@@ -617,12 +618,26 @@ class DaemonClient:
         try:
             if lock is not None:
                 with lock:
-                    response = self._request({"action": "execute", "code": code}, on_stdout)
+                    try:
+                        response = self._request({"action": "execute", "code": code}, on_stdout)
+                    except TimeoutError:
+                        # Keep the session lock until the timed-out cell has
+                        # received its interrupt. Otherwise the next cell can
+                        # start in the gap and receive this interrupt instead.
+                        try:
+                            self.interrupt()
+                        except Exception as exc:
+                            logger.debug(
+                                "Could not interrupt timed-out runtime", session=self.session_id, error=str(exc)
+                            )
+                        return (
+                            f"Error executing code:\nExecution exceeded the {settings.SANDBOX_EXEC_TIMEOUT}s time limit.",
+                            None,
+                        )
             else:  # pragma: no cover - every concrete runtime carries a lock
                 response = self._request({"action": "execute", "code": code}, on_stdout)
         except TimeoutError:
-            # Signal the single-threaded daemon so runaway code stops rather than
-            # blocking every subsequent turn on this session.
+            # Compatibility for clients without a runtime lock.
             try:
                 self.interrupt()
             except Exception as exc:

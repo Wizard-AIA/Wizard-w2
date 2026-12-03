@@ -10,7 +10,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import JSONResponse
 
-from src.api.deps import get_credential_store, get_session, require_api_key, require_idle_session
+from src.api.deps import BUSY_DETAIL, get_credential_store, get_session, require_api_key, require_idle_session
 from src.api.schemas import (
     DataModeRequest,
     DataModeResponse,
@@ -43,6 +43,7 @@ from src.core.embeddings import embedding_service
 from src.core.execution import isolation_for
 from src.core.infra.cache import get_cache
 from src.core.infra.queue import get_queue
+from src.core.infra.turn_locks import turn_lock
 from src.core.ingest.documents import supported_document_extensions
 from src.core.ingest.loader import DatasetLoader
 from src.core.llm import LLMRole, llm_provider, model_registry, usage_ledger
@@ -54,7 +55,7 @@ from src.core.security.sandbox import capability as sandbox_capability
 from src.core.security.sandbox.status import confinement
 from src.core.session import Session, session_manager
 from src.core.tools import runtime as runtime_backend
-from src.providers import exists as provider_exists, is_local
+from src.providers import exists as provider_exists
 from src.utils.hostinfo import host_info
 from src.utils.logging import logger
 from src.version import APP_VERSION
@@ -301,6 +302,7 @@ async def server_config() -> ServerConfig:
         cache_backend=get_cache().name,
         embeddings_semantic=embedding_service.is_semantic,
         embeddings_backend=embedding_service.backend,
+        embeddings_error=embedding_service.failure_notice(),
         rag_enabled=settings.RAG_ENABLED,
         council_enabled=settings.COUNCIL_ENABLED,
         requires_api_key=bool(settings.API_KEY),
@@ -551,7 +553,7 @@ async def update_server_config(
         env_updates["DATA_MODE"] = payload.data_mode
         for sess in list(session_manager._sessions.values()):
             sess.set_data_mode(payload.data_mode)
-            _align_session_role_providers(sess, payload.data_mode)
+            sess.sync_persisted_state(status="active")
 
     if payload.data_schema_only is not None:
         settings.DATA_SCHEMA_ONLY = payload.data_schema_only
@@ -559,6 +561,7 @@ async def update_server_config(
         env_updates["DATA_SCHEMA_ONLY"] = str(payload.data_schema_only).lower()
         for sess in list(session_manager._sessions.values()):
             sess.data_policy.schema_only = payload.data_schema_only
+            sess.sync_persisted_state(status="active")
 
     if payload.sandbox_exec_timeout is not None:
         settings.SANDBOX_EXEC_TIMEOUT = payload.sandbox_exec_timeout
@@ -623,8 +626,7 @@ async def update_server_config(
         env_updates["EMBEDDINGS_REMOTE_ENABLED"] = str(payload.embeddings_remote_enabled).lower()
 
     if any(k in env_updates for k in ("EMBEDDING_PROVIDER", "EMBEDDING_REMOTE_MODEL", "EMBEDDINGS_REMOTE_ENABLED")):
-        embedding_service._remote = None
-        embedding_service._remote_checked = False
+        embedding_service.reset()
         embedding_service.warm(block=False)
 
     if env_updates:
@@ -654,6 +656,7 @@ def _data_mode_response(session: Session) -> DataModeResponse:
         # nothing is withheld because nothing is sent.
         withheld=SCHEMA_ONLY_WITHHELD if session.data_policy.schema_only and session.data_mode != "local-only" else [],
         disabled_tools=disabled_tools(session.data_mode),
+        blocked_roles=_roles_needing_a_pick(session),
     )
 
 
@@ -690,31 +693,19 @@ def _require_local_providers(mode: str | None) -> None:
         )
 
 
-def _align_session_role_providers(session: Session, mode: str) -> None:
-    """Keep effective role assignments usable after a data-mode change."""
-    if mode != "local-only":
-        for role in ("manager", "worker", "vision"):
-            assigned = session.models.provider_for(role)
-            if assigned and check_provider(mode, assigned, role, base_url=settings.provider_root_url(assigned)):
-                setattr(session.models, f"{role}_provider", None)
-                setattr(session.models, role, None)
-        return
-
-    for role in ("manager", "worker", "vision"):
-        assigned = session.models.provider_for(role) or settings.API_PROVIDER
-        if check_provider(mode, assigned, role, base_url=settings.provider_root_url(assigned)):
-            local_provider = _local_provider_for_role(role)
-            if local_provider is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Cannot switch to local-only: no local provider is available for the {role} role.",
-                )
-            # An Ollama on another machine, and nothing installed to move to:
-            # keep the choice, so the refusal names it and not an empty server.
-            if is_local(assigned) and not model_registry.list_models(provider=local_provider):
-                continue
-            setattr(session.models, f"{role}_provider", local_provider)
-            setattr(session.models, role, None)
+def _roles_needing_a_pick(session: Session) -> list[str]:
+    """Roles the session's mode forbids. They are reported, never moved: the pick is the user's."""
+    blocked = []
+    for role, label in (("manager", "Reasoning"), ("worker", "Code"), ("vision", "Vision")):
+        if role == "vision" and not settings.VISION_ENABLED:
+            continue
+        provider = session.models.provider_for(role) or settings.API_PROVIDER
+        if check_provider(session.data_mode, provider, role, base_url=settings.provider_root_url(provider)):
+            blocked.append(
+                f"{label} is set to {provider}, which {session.data_mode} does not allow. "
+                "Pick a model for it on the Models page."
+            )
+    return blocked
 
 
 @router.get("/api/data-mode", response_model=DataModeResponse, dependencies=[Depends(require_api_key)])
@@ -725,11 +716,10 @@ async def get_data_mode(session: Session = Depends(get_session)) -> DataModeResp
 
 @router.post("/api/data-mode", response_model=DataModeResponse, dependencies=[Depends(require_api_key)])
 async def set_data_mode(request: DataModeRequest, session: Session = Depends(get_session)) -> DataModeResponse:
-    """Switches the mode, and drops any role assignment the new mode forbids.
+    """Switches the mode. A role the new mode forbids is named in the reply, not reassigned.
 
-    Clearing the assignment matters: leaving a cloud provider pinned to a role
-    under local-only would mean the next question failed instead of running, and
-    the user would have to work out why.
+    Its next call is refused until the user picks a model for it: Wizard never
+    chooses a provider for them.
     """
     _require_local_providers(request.mode)
     if request.mode is not None:
@@ -738,7 +728,7 @@ async def set_data_mode(request: DataModeRequest, session: Session = Depends(get
         _persist_env_file({"DATA_MODE": request.mode})
         for sess in list(session_manager._sessions.values()):
             sess.set_data_mode(request.mode)
-            _align_session_role_providers(sess, request.mode)
+            sess.sync_persisted_state(status="active")
 
     if request.schema_only is not None:
         settings.DATA_SCHEMA_ONLY = request.schema_only
@@ -746,6 +736,7 @@ async def set_data_mode(request: DataModeRequest, session: Session = Depends(get
         _persist_env_file({"DATA_SCHEMA_ONLY": str(request.schema_only).lower()})
         for sess in list(session_manager._sessions.values()):
             sess.data_policy.schema_only = request.schema_only
+            sess.sync_persisted_state(status="active")
 
     return _data_mode_response(session)
 
@@ -763,6 +754,7 @@ async def set_dataset_policy(
     if name not in session.datasets:
         raise HTTPException(status_code=404, detail=f"No dataset named {name!r} in this session")
     session.data_policy.set_for(name, request.schema_only)
+    session.sync_persisted_state(status="active")
     return _data_mode_response(session)
 
 
@@ -772,6 +764,7 @@ async def set_dataset_policy(
 async def clear_dataset_policy(name: str, session: Session = Depends(get_session)) -> DataModeResponse:
     """Drops the override so this source follows the session default again."""
     session.data_policy.clear_for(name)
+    session.sync_persisted_state(status="active")
     return _data_mode_response(session)
 
 
@@ -826,6 +819,7 @@ async def set_permissions(request: PermissionsRequest, session: Session = Depend
             state.grants.clear()
             state.extra_roots = ()
 
+    session.sync_persisted_state(status="active")
     return _permissions_response(session)
 
 
@@ -1009,26 +1003,36 @@ async def select_models(selection: ModelSelection, session: Session = Depends(re
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
 
-    for role in ("manager", "worker", "vision"):
-        model = getattr(selection, role)
-        provider = getattr(selection, f"{role}_provider")
-        if model is not None:
-            setattr(session.models, role, model or None)
-        if provider is not None:
-            setattr(session.models, f"{role}_provider", provider or None)
-            # A provider switch without a model name would otherwise send the
-            # previous backend's model id to the new one, and an Ollama tag is a
-            # 404 on LM Studio. Resolve a real default from what that provider
-            # actually has.
-            if model is None:
+    lock = turn_lock(session.id)
+    if lock.locked():
+        raise HTTPException(status_code=409, detail=BUSY_DETAIL)
+    await lock.acquire()
+    try:
+        # Resolve every suggested model before touching the live preferences. The
+        # lock prevents a turn from observing a provider with its old model id.
+        suggestions: dict[str, str | None] = {}
+        for role in ("manager", "worker", "vision"):
+            provider = getattr(selection, f"{role}_provider")
+            if provider is not None and getattr(selection, role) is None:
                 suggested = await asyncio.to_thread(model_registry.suggest, provider)
-                setattr(session.models, role, suggested.get(role))
+                suggestions[role] = suggested.get(role)
 
-    if selection.temperature is not None:
-        session.models.temperature = selection.temperature
+        for role in ("manager", "worker", "vision"):
+            model = getattr(selection, role)
+            provider = getattr(selection, f"{role}_provider")
+            if model is not None:
+                setattr(session.models, role, model or None)
+            if provider is not None:
+                setattr(session.models, f"{role}_provider", provider or None)
+                if model is None:
+                    setattr(session.models, role, suggestions[role])
 
-    # Clients are keyed by spec, so a changed temperature must not reuse a warm client.
-    llm_provider.clear_cache()
-    # The user's pick has to outlive a restart or an eviction, not wait for a turn to save it.
-    session.sync_persisted_state(status="active")
+        if selection.temperature is not None:
+            session.models.temperature = selection.temperature
+
+        # Clients are keyed by spec, so a changed temperature must not reuse a warm client.
+        llm_provider.clear_cache()
+        session.sync_persisted_state(status="active")
+    finally:
+        lock.release()
     return SessionResponse(**session.describe())

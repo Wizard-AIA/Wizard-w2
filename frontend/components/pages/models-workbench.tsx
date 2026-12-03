@@ -31,6 +31,12 @@ const ROLES = [
     blurb: "Writes the pandas that actually runs, and repairs it when it fails.",
     wants: "code",
   },
+  {
+    key: "vision" as const,
+    label: "Vision",
+    blurb: "Describes charts and other visual artifacts when vision analysis is enabled.",
+    wants: "vision",
+  },
 ]
 
 /**
@@ -85,6 +91,7 @@ export function ModelsWorkbench() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState<string | null>(null)
   const [assignError, setAssignError] = useState<string | null>(null)
+  const [modeSwitchError, setModeSwitchError] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [canDelete, setCanDelete] = useState(false)
   const [dataMode, setDataMode] = useState<DataModeInfo | null>(null)
@@ -112,7 +119,7 @@ export function ModelsWorkbench() {
   }, [load])
 
   const assignRoles = useCallback(
-    async (roles: Array<"manager" | "worker">, model: string) => {
+    async (roles: Array<"manager" | "worker" | "vision">, model: string) => {
       if (!provider) return
       setSaving(`${roles.join("+")}:${model}`)
       setAssignError(null)
@@ -137,7 +144,7 @@ export function ModelsWorkbench() {
   )
 
   const assign = useCallback(
-    (role: "manager" | "worker", model: string) => assignRoles([role], model),
+    (role: "manager" | "worker" | "vision", model: string) => assignRoles([role], model),
     [assignRoles],
   )
   const assignBoth = useCallback((model: string) => assignRoles(["manager", "worker"], model), [assignRoles])
@@ -205,7 +212,7 @@ export function ModelsWorkbench() {
       />
 
       {/* Role assignment ---------------------------------------------------- */}
-      <div className="grid gap-3 px-6 py-6 md:grid-cols-2 md:px-9">
+      <div className="grid gap-3 px-6 py-6 md:grid-cols-3 md:px-9">
         {ROLES.map((role) => {
           const model = String(selected[role.key] ?? "—")
           const roleProvider = String(selected[`${role.key}_provider`] ?? "") as ProviderId
@@ -317,8 +324,13 @@ export function ModelsWorkbench() {
               type="button"
               onClick={async () => {
                 const targetMode = activeProvider.kind === "cloud" ? "cloud-only" : "local-only"
-                await api.setDataMode({ mode: targetMode }).catch(() => null)
-                await load(provider ?? undefined, true)
+                setModeSwitchError(null)
+                try {
+                  setDataMode(await api.setDataMode({ mode: targetMode }))
+                  await load(provider ?? undefined, true)
+                } catch (caught) {
+                  setModeSwitchError(caught instanceof Error ? caught.message : "Could not change data mode.")
+                }
               }}
               className="cursor-pointer rounded-lg bg-warning/20 px-3 py-1 text-[12px] font-semibold text-warning transition-colors hover:bg-warning/30"
             >
@@ -326,6 +338,12 @@ export function ModelsWorkbench() {
             </button>
           </div>
         )}
+        {modeSwitchError && <p role="alert" className="mb-3 text-[12px] text-warning">{modeSwitchError}</p>}
+        {dataMode?.blocked_roles?.map((sentence) => (
+          <p key={sentence} role="status" className="mb-3 text-[12px] text-warning">
+            {sentence}
+          </p>
+        ))}
 
         {activeProvider?.hint && (
           <p className="mb-4 text-[12.5px] leading-relaxed text-muted-foreground">{activeProvider.hint}</p>
@@ -403,7 +421,7 @@ function ModelCard({
   model: ModelInfo
   assignedTo: string[]
   saving: string | null
-  onAssign: (role: "manager" | "worker", model: string) => void
+  onAssign: (role: "manager" | "worker" | "vision", model: string) => void
   onAssignBoth: (model: string) => void
   /** Undefined when the provider cannot delete — LM Studio's CLI has no verb for it. */
   onRemove?: (model: string) => void
@@ -457,7 +475,7 @@ function ModelCard({
         ) : (
           <>
             {(() => {
-              const bothAssigned = assignedTo.length === ROLES.length
+              const bothAssigned = assignedTo.includes("Reasoning") && assignedTo.includes("Code")
               const isSaving = saving === `manager+worker:${model.name}`
               return (
                 <button
@@ -477,7 +495,7 @@ function ModelCard({
                   ) : bothAssigned ? (
                     <Check className="h-3.5 w-3.5" />
                   ) : null}
-                  {bothAssigned ? "Used for both roles" : "Use for both roles"}
+                  {bothAssigned ? "Used for both chat roles" : "Use for both chat roles"}
                 </button>
               )
             })()}

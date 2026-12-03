@@ -601,6 +601,8 @@ export interface DataModeInfo {
   withheld: string[]
   /** Tools this mode switches off entirely, named so the UI can say so up front. */
   disabled_tools: string[]
+  /** One sentence per role this mode forbids. Nothing is reassigned; the user picks. */
+  blocked_roles?: string[]
 }
 
 export type PermissionProfile = "auto-approve" | "ask-always" | "custom"
@@ -862,6 +864,8 @@ export interface ServerConfig {
   embeddings_semantic: boolean
   /** "provider:<model>", "local:<model>" or "lexical". */
   embeddings_backend: string
+  /** Why the chosen embedding model is not in use, or null. */
+  embeddings_error?: string | null
   rag_enabled: boolean
   council_enabled: boolean
   requires_api_key: boolean

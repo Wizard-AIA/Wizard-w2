@@ -8,7 +8,7 @@ import type { AnalysisMode } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 interface ComposerProps {
-  onSend: (content: string, mode: AnalysisMode) => void
+  onSend: (content: string, mode: AnalysisMode) => boolean | void
   onStop: () => void
   onUpload: (file: File) => void
   isRunning: boolean
@@ -19,7 +19,7 @@ interface ComposerProps {
   mode: AnalysisMode
   onModeChange: (mode: AnalysisMode) => void
 
-  onInterrupt: (content: string, mode: AnalysisMode) => void
+  onInterrupt: (content: string, mode: AnalysisMode) => boolean | void
   restoredDraft?: { text: string; nonce: number } | null
 }
 
@@ -97,11 +97,8 @@ export function Composer({
   const submit = useCallback(() => {
     const trimmed = value.trim()
     if (!trimmed || disabled) return
-    if (isRunning) {
-      onInterrupt(trimmed, mode)
-    } else {
-      onSend(trimmed, mode)
-    }
+    const accepted = isRunning ? onInterrupt(trimmed, mode) : onSend(trimmed, mode)
+    if (accepted === false) return
     setValue("")
     requestAnimationFrame(autoResize)
   }, [autoResize, disabled, isRunning, mode, onSend, onInterrupt, value])

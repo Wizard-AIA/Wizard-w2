@@ -31,6 +31,7 @@ interface WorkspaceContextValue {
   uploadError: string | null
   /** What the last upload did differently from what was asked, in the server's words. */
   uploadWarnings: string[]
+  sessionError: string | null
   aiCleaningEnabled: boolean
   setAiCleaningEnabled: (enabled: boolean) => void
 
@@ -65,6 +66,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([])
+  const [sessionError, setSessionError] = useState<string | null>(null)
   const [aiCleaningEnabled, setAiCleaningEnabledState] = useState(false)
 
   const [panelOpen, setPanelOpen] = useState(false)
@@ -113,10 +115,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setSession(sess)
       setDatasets(sess.datasets || [])
       setActiveDataset(sess.active_dataset || null)
-    } catch {
-      setSession(null)
-      setDatasets([])
-      setActiveDataset(null)
+      setSessionError(null)
+    } catch (caught) {
+      setSessionError(caught instanceof Error ? caught.message : "Could not refresh session data.")
     }
   }, [])
 
@@ -212,6 +213,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       uploading,
       uploadError,
       uploadWarnings,
+      sessionError,
       aiCleaningEnabled,
       setAiCleaningEnabled,
       panelOpen,
@@ -238,6 +240,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       uploading,
       uploadError,
       uploadWarnings,
+      sessionError,
       aiCleaningEnabled,
       setAiCleaningEnabled,
       panelOpen,

@@ -564,27 +564,20 @@ def test_local_only_never_constructs_a_cloud_client(monkeypatch) -> None:
     assert check_provider("local-only", "ollama") is None
 
 
-def test_switching_to_local_only_drops_a_pinned_cloud_role(client) -> None:
-    """Leaving the assignment in place would mean the next question failed rather
-    than ran, with nothing on screen explaining why — the setting the user just
-    chose to be safer would read as having broken the app."""
+def test_switching_to_local_only_asks_for_a_new_pick_instead_of_moving_the_role(client) -> None:
+    """The pick stays the user's. The reply says which role is blocked, so nothing is silent."""
     session_id = client.post("/api/session").json()["session_id"]
     headers = {"X-Session-Id": session_id}
 
     client.post("/api/data-mode", json={"mode": "hybrid"}, headers=headers)
-    assert (
-        client.post(
-            "/api/models",
-            json={"manager_provider": "anthropic", "manager": "claude-sonnet-4-5"},
-            headers=headers,
-        ).status_code
-        == 200
-    )
+    picked = {"manager_provider": "anthropic", "manager": "claude-sonnet-4-5"}
+    assert client.post("/api/models", json=picked, headers=headers).status_code == 200
 
-    client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers)
+    reply = client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers).json()
+
     models = client.get("/api/session", headers=headers).json()["models"]
-    assert models["manager_provider"] == "ollama"
-    assert models["manager"] is None
+    assert (models["manager_provider"], models["manager"]) == ("anthropic", "claude-sonnet-4-5")
+    assert any("Reasoning is set to anthropic" in note and "Pick a model" in note for note in reply["blocked_roles"])
 
 
 def test_switching_to_local_only_fails_before_mutation_without_a_local_provider(client, monkeypatch) -> None:

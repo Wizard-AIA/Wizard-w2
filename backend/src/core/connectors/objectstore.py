@@ -75,8 +75,6 @@ class ObjectStoreConnector:
         plaintext outright.
         """
         lowered = endpoint.lower()
-        if not lowered.startswith("http://"):
-            return
         # A manual split on "/" then ":" reads userinfo as the host --
         # "http://localhost:9000@attacker.example" would split to "localhost",
         # while the authority botocore actually connects to is
@@ -85,12 +83,14 @@ class ObjectStoreConnector:
         parsed = urlsplit(lowered)
         if parsed.username or parsed.password:
             raise ConnectorError(
-                f"Refusing an endpoint with embedded credentials in the URL: {endpoint}",
+                "Refusing an endpoint with embedded credentials in the URL.",
                 detail="Put the access key and secret in this connection's own fields, not in the endpoint URL.",
             )
+        if not lowered.startswith("http://"):
+            return
         if (parsed.hostname or "") not in LOOPBACK_HOSTS:
             raise ConnectorError(
-                f"Refusing a cleartext endpoint for a remote host: {endpoint}",
+                "Refusing a cleartext endpoint for a remote host.",
                 detail=(
                     "An http:// endpoint sends the request signature, which is derived from your "
                     "secret key, unencrypted. Use https://, or point this connection at localhost."
@@ -151,7 +151,9 @@ class ObjectStoreConnector:
             key = str(entry.get("Key") or "")
             if not key or not key.lower().endswith(READABLE_SUFFIXES):
                 continue
-            targets.append(TargetInfo(name=key, namespace=bucket))
+            # No namespace: the connection already names the bucket, and a
+            # "bucket.key" target was asked of the store as if it were the key.
+            targets.append(TargetInfo(name=key))
         return ConnectionSchema(targets=targets)
 
     def sample(self, target: str, limit: int = DEFAULT_SAMPLE_ROWS) -> pd.DataFrame:
@@ -195,7 +197,9 @@ class ObjectStoreConnector:
             frame = pd.read_csv(io.StringIO(text), sep="\t" if tab_separated else ",")
         except Exception as exc:
             raise ConnectorError(f"Could not parse '{key}'.", detail=str(exc)) from exc
-        return frame.head(limit)
+        result = frame.head(limit)
+        result.attrs["truncated"] = truncated
+        return result
 
     def fetch(self, query: str, params: dict[str, Any] | None = None) -> pd.DataFrame:
         """Reads one object whole. ``query`` is its key.

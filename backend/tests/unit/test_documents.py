@@ -171,6 +171,33 @@ def test_retrieval_finds_the_relevant_passage() -> None:
     assert hits[0][0] == "fees.md"
 
 
+def test_retrieval_passes_chunk_encoder_ids_to_refresh_same_width_stale_vectors(monkeypatch) -> None:
+    document = ContextDocument(name="rules.md", text="Refunds are settled monthly.")
+    document.chunks.append(
+        DocumentChunk(
+            document="rules.md",
+            index=0,
+            text=document.text,
+            embedding=[1.0, 0.0],
+            encoder_id="remote:provider:model-a",
+        )
+    )
+    observed: dict[str, object] = {}
+
+    def rank(query, candidates, *, encoder_ids=None):
+        observed["encoder_ids"] = encoder_ids
+        observed["candidates"] = candidates
+        return []
+
+    monkeypatch.setattr("src.core.ingest.documents.embedding_service.rank", rank)
+
+    search_documents({document.name: document}, "refunds settled monthly")
+
+    assert observed["encoder_ids"] == ["remote:provider:model-a"]
+    assert observed["candidates"][0][0] == document.text
+    assert observed["candidates"][0][1].tolist() == document.chunks[0].embedding
+
+
 def test_retrieval_returns_the_document_it_came_from() -> None:
     """The agent has to be able to cite which reference stated a rule."""
     documents = {"rules.md": _document("rules.md", "Refunds are netted against gross volume monthly.")}

@@ -20,6 +20,7 @@ and none of that should be duplicated per platform.
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -57,7 +58,11 @@ class SpawnPlan:
 
 def _macos_plan(policy: SandboxPolicy, argv: list[str], workspace: Path) -> SpawnPlan:
     profile_path = workspace / ".runtime_sandbox.sb"
-    profile_path.write_text(sbpl_profile(policy), encoding="utf-8")
+    # The workspace is writable by generated code: never write through a link it planted.
+    profile_path.unlink(missing_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(profile_path, flags, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(sbpl_profile(policy))
     return SpawnPlan(
         argv=["/usr/bin/sandbox-exec", "-f", str(profile_path), *argv],
         mechanism="sandbox-exec",

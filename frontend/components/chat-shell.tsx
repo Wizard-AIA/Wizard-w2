@@ -104,8 +104,9 @@ export function ChatShell() {
 
   const handleSend = useCallback(
     (content: string, sendMode: AnalysisMode) => {
-      playSound("click")
-      sendMessage(content, sendMode)
+      const accepted = sendMessage(content, sendMode)
+      if (accepted) playSound("click")
+      return accepted
     },
     [playSound, sendMessage],
   )

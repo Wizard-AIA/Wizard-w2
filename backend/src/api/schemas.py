@@ -86,6 +86,8 @@ class ServerConfig(BaseModel):
     #: "lexical". `embeddings_semantic` alone could not distinguish a provider
     #: embedding model from an in-process one, and the two fail differently.
     embeddings_backend: str = "lexical"
+    #: Why the chosen embedding model is not in use, and what is standing in for it.
+    embeddings_error: str | None = None
     rag_enabled: bool
     council_enabled: bool
     requires_api_key: bool
@@ -162,7 +164,7 @@ class ServerConfig(BaseModel):
 class UpdateConfigPayload(BaseModel):
     """Payload to update runtime environment and loop configuration."""
 
-    api_provider: str | None = None
+    api_provider: ProviderName | None = None
     data_mode: Literal["local-only", "cloud-only", "hybrid"] | None = None
     data_schema_only: bool | None = None
     execution_backend: Literal["host", "docker", "inprocess"] | None = None
@@ -298,6 +300,8 @@ class DataModeResponse(BaseModel):
     #: Tools this mode switches off entirely, so the UI can present them as
     #: unavailable rather than letting the user discover it mid-run.
     disabled_tools: list[str] = Field(default_factory=list)
+    #: One sentence per role the current mode forbids. The user picks; nothing is reassigned.
+    blocked_roles: list[str] = Field(default_factory=list)
 
 
 class PermissionsRequest(BaseModel):
@@ -727,6 +731,8 @@ class DocumentUploadResponse(BaseModel):
     message: str
     document: DocumentSummary
     session_id: str
+    #: Where the text goes despite "Summaries only", and any embedding model that failed.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class WorkspaceFile(BaseModel):

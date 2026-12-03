@@ -115,11 +115,10 @@ export interface paths {
         put?: never;
         /**
          * Set Data Mode
-         * @description Switches the mode, and drops any role assignment the new mode forbids.
+         * @description Switches the mode. A role the new mode forbids is named in the reply, not reassigned.
          *
-         *     Clearing the assignment matters: leaving a cloud provider pinned to a role
-         *     under local-only would mean the next question failed instead of running, and
-         *     the user would have to work out why.
+         *     Its next call is refused until the user picks a model for it: Wizard never
+         *     chooses a provider for them.
          */
         post: operations["set_data_mode_api_data_mode_post"];
         delete?: never;
@@ -1377,7 +1376,7 @@ export interface paths {
         put?: never;
         /**
          * Replay Dead Letter
-         * @description Mark a dead-letter entry as replayed.
+         * @description Resubmit a dead-letter job and mark it replayed once queued.
          */
         post: operations["replay_dead_letter_api_dlq__job_id__replay_post"];
         delete?: never;
@@ -1885,6 +1884,8 @@ export interface components {
             withheld?: string[];
             /** Disabled Tools */
             disabled_tools?: string[];
+            /** Blocked Roles */
+            blocked_roles?: string[];
         };
         /**
          * DatasetPolicyRequest
@@ -1961,6 +1962,8 @@ export interface components {
             document: components["schemas"]["DocumentSummary"];
             /** Session Id */
             session_id: string;
+            /** Warnings */
+            warnings?: string[];
         };
         /**
          * GitHubTokenRequest
@@ -2483,6 +2486,8 @@ export interface components {
              * @default lexical
              */
             embeddings_backend: string;
+            /** Embeddings Error */
+            embeddings_error?: string | null;
             /** Rag Enabled */
             rag_enabled: boolean;
             /** Council Enabled */

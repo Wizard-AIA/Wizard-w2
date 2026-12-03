@@ -9,6 +9,7 @@ nothing but translate events into frames.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 from typing import Any
@@ -45,6 +46,21 @@ from src.utils.logging import logger
 router = APIRouter(tags=["chat"])
 
 _session_locks = session_locks  # the shared per-session arbiter, see `deps.py`
+
+
+def _api_key_from_websocket_protocols(protocols: list[str]) -> str | None:
+    """Decode the browser-safe API-key subprotocol, if the client offered one."""
+    for protocol in protocols:
+        if not protocol.startswith("wizard-api-key."):
+            continue
+        encoded = protocol.removeprefix("wizard-api-key.")
+        try:
+            padded = encoded + "=" * (-len(encoded) % 4)
+            decoded = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+            return decoded.decode("utf-8") if decoded else None
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return None
 
 
 class _Lease:
@@ -408,13 +424,13 @@ async def websocket_chat(
         await websocket.close(code=1013, reason="Too many concurrent connections.")
         return
 
-    await websocket.accept()
+    offered_protocols = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    chat_protocol = "wizard.chat.v1" if "wizard.chat.v1" in offered_protocols else None
+    await websocket.accept(subprotocol=chat_protocol)
 
-    # Header only -- a query string is routinely captured in reverse-proxy and
-    # load-balancer access logs, browser history and the Referer header even
-    # over TLS, so a key accepted there would leak through channels the
-    # WSS handshake itself never touches.
     api_key = websocket.headers.get("x-api-key")
+    if not api_key:
+        api_key = _api_key_from_websocket_protocols(offered_protocols)
     if settings.API_KEY and (not api_key or not hmac.compare_digest(api_key, settings.API_KEY)):
         await websocket.send_json({"type": "error", "content": "Invalid or missing API key."})
         await websocket.close(code=1008)

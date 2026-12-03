@@ -70,8 +70,9 @@ def import_target(
     # One row past the ceiling, so "there was more" is a fact read off the result
     # rather than an assumption made because the count came back exactly equal.
     frame = connector.sample(target, limit=limit + 1)
-    truncated = len(frame) > limit
-    if truncated:
+    # An object store can also cut a read by bytes, before the row ceiling.
+    truncated = len(frame) > limit or bool(frame.attrs.get("truncated"))
+    if len(frame) > limit:
         frame = frame.head(limit)
         logger.warning(
             "A connection import hit the row ceiling",

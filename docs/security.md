@@ -82,6 +82,12 @@ column can pass, a printout of only common values (for example two
 category columns) can pass, an aggregate can imply something about a person, and
 a summary line that happens to repeat a row's cells is withheld.
 
+**`schema_only` covers datasets, not reference documents.** A document you attach
+is context to be read, so its passages are sent to a cloud model (recognised
+secrets and identifiers masked in prompts) and, with a remote embedder, its text
+is sent as written so it can be searched. The upload says so. Do not attach a
+document you would not send, or use `local-only`.
+
 Settable **per source** as well as per session (`DataPolicy.per_dataset`).
 "Follow default" is a real third state. An override is dropped with its
 dataset.

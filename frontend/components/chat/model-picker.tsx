@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils"
 const ROLES = [
   { key: "manager", label: "Reasoning", hint: "Plans the analysis and writes the answer" },
   { key: "worker", label: "Code", hint: "Writes the Python that runs" },
+  { key: "vision", label: "Vision", hint: "Describes charts when vision analysis is enabled" },
 ] as const
 
 /**
@@ -58,7 +59,8 @@ export function ModelPicker() {
   const [loading, setLoading] = useState(false)
   // Why the server refused the last choice. Without it a click did nothing.
   const [refusal, setRefusal] = useState<string | null>(null)
-  const [activeRole, setActiveRole] = useState<"manager" | "worker">("manager")
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [activeRole, setActiveRole] = useState<"manager" | "worker" | "vision">("manager")
   // `null` means "whatever the server says this role is using". It only becomes
   // a concrete id once the user browses to another provider, so opening the menu
   // always lands on the backend the role is actually running on.
@@ -67,10 +69,12 @@ export function ModelPicker() {
 
   const load = useCallback(async (refresh = false, provider?: ProviderId) => {
     setLoading(true)
+    setLoadError(null)
     try {
       setData(await api.models(refresh, provider))
-    } catch {
+    } catch (caught) {
       setData(null)
+      setLoadError(caught instanceof Error ? caught.message : "Could not load models.")
     } finally {
       setLoading(false)
     }
@@ -128,7 +132,7 @@ export function ModelPicker() {
     await load(false, provider)
   }
 
-  const switchRole = (role: "manager" | "worker") => {
+  const switchRole = (role: "manager" | "worker" | "vision") => {
     setRefusal(null)
     setActiveRole(role)
     // Drop the browse override so the new role opens on its own provider.
@@ -190,6 +194,13 @@ export function ModelPicker() {
               <RefreshCw className={cn("h-3 w-3", loading && "animate-spin")} />
             </button>
           </div>
+
+          {loadError && (
+            <div role="alert" className="flex items-center gap-2 border-b border-border px-3 py-2 text-[11px] text-warning">
+              <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+          )}
 
           {providers.length > 1 && (
             <div className="flex flex-wrap gap-1 border-b border-border px-1.5 py-1.5">

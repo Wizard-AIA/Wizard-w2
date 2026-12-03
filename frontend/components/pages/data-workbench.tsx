@@ -35,6 +35,7 @@ export function DataWorkbench() {
     uploading,
     config,
     refreshSession,
+    sessionError,
     aiCleaningEnabled,
     setAiCleaningEnabled,
   } = useWorkspace()
@@ -43,6 +44,8 @@ export function DataWorkbench() {
   const [dataMode, setDataMode] = useState<DataModeInfo | null>(null)
   const [selected, setSelected] = useState<string | null>(activeDataset)
   const [attachingDoc, setAttachingDoc] = useState(false)
+  // What the last attached document did that the upload itself does not show.
+  const [documentWarnings, setDocumentWarnings] = useState<string[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -120,8 +123,10 @@ export function DataWorkbench() {
       if (!file) return
       setAttachingDoc(true)
       setError(null)
+      setDocumentWarnings([])
       try {
-        await api.uploadDocument(file)
+        const attached = await api.uploadDocument(file)
+        setDocumentWarnings(attached.warnings ?? [])
         await refresh()
         playSound("click")
       } catch (exception) {
@@ -159,6 +164,11 @@ export function DataWorkbench() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {sessionError && (
+        <div role="alert" className="mx-6 mt-4 rounded-xl border border-warning/25 bg-warning/8 p-3.5 text-[13px] text-warning md:mx-9">
+          Could not refresh loaded data: {sessionError}
+        </div>
+      )}
       <PageHeader
         eyebrow="Workspace"
         title="Data"
@@ -314,6 +324,8 @@ export function DataWorkbench() {
 
           <ReferenceDocuments
             documents={documents}
+            sentInFull={Boolean(dataMode?.schema_only && dataMode.mode !== "local-only")}
+            warnings={documentWarnings}
             busy={busy}
             attaching={attachingDoc}
             inputRef={documentInputRef}
@@ -361,6 +373,8 @@ export function DataWorkbench() {
  */
 function ReferenceDocuments({
   documents,
+  sentInFull,
+  warnings,
   busy,
   attaching,
   inputRef,
@@ -368,6 +382,8 @@ function ReferenceDocuments({
   onRemove,
 }: {
   documents: DocumentSummary[]
+  sentInFull: boolean
+  warnings: string[]
   busy: string | null
   attaching: boolean
   inputRef: React.RefObject<HTMLInputElement | null>
@@ -386,6 +402,18 @@ function ReferenceDocuments({
             Data dictionaries, metric definitions, business rules. Not data — context. The agent reads
             these when a question turns on what a column actually means.
           </p>
+          {/* Said before attaching: the text is embedded during the upload itself. */}
+          {sentInFull && (
+            <p className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-warning">
+              &quot;Summaries only&quot; covers datasets, not documents. A document you attach is sent as text to
+              any cloud model or embedder you use.
+            </p>
+          )}
+          {warnings.map((warning) => (
+            <p key={warning} role="status" className="mt-2 max-w-2xl text-[12.5px] leading-relaxed text-warning">
+              {warning}
+            </p>
+          ))}
         </div>
 
         <input

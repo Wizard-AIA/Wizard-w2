@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
@@ -45,6 +46,56 @@ from src.utils.logging import logger
 router = APIRouter(prefix="/api", tags=["connections"])
 
 
+_SENSITIVE_OPTION_NAMES = {"password", "passwd", "secret", "token", "api_key", "access_key"}
+
+
+def _is_sensitive_option(key: str) -> bool:
+    normalized = key.lower().replace("-", "_")
+    return normalized in _SENSITIVE_OPTION_NAMES or bool(
+        {"password", "passwd", "secret", "token"} & set(normalized.split("_"))
+    )
+
+
+def _contains_option_credentials(value, key: str = "") -> bool:
+    """Detects credentials in options without echoing their values to the caller."""
+    if _is_sensitive_option(key):
+        return bool(value)
+    if isinstance(value, dict):
+        return any(_contains_option_credentials(item, str(child_key)) for child_key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_option_credentials(item, key) for item in value)
+    if isinstance(value, str) and "://" in value:
+        try:
+            parsed = urlsplit(value)
+            return bool(parsed.password)
+        except ValueError:
+            return True
+    return False
+
+
+def _public_options(value, key: str = ""):
+    """Redacts credential-like values, including those saved by older versions."""
+    # An access key ID is a connector field, not a secret, so it is accepted and
+    # stored; a listing only needs enough of it to tell two connections apart.
+    if key.lower().replace("-", "_") in {"access_key_id", "aws_access_key_id"} and isinstance(value, str) and value:
+        return f"...{value[-4:]}"
+    if _is_sensitive_option(key):
+        return "[redacted]" if value else value
+    if isinstance(value, dict):
+        return {child_key: _public_options(item, str(child_key)) for child_key, item in value.items()}
+    if isinstance(value, list):
+        return [_public_options(item, key) for item in value]
+    if isinstance(value, str) and "://" in value:
+        try:
+            parsed = urlsplit(value)
+            if parsed.username or parsed.password:
+                authority = parsed.netloc.rsplit("@", 1)[-1]
+                return urlunsplit(parsed._replace(netloc=authority))
+        except ValueError:
+            return "[redacted]"
+    return value
+
+
 def _summary(spec: ConnectionSpec, store: ConnectionStore) -> ConnectionSummary:
     entry = kind_by_name(spec.kind)
     driver_hint = missing_dbapi_hint(spec) if spec.kind == "relational" else None
@@ -52,7 +103,7 @@ def _summary(spec: ConnectionSpec, store: ConnectionStore) -> ConnectionSummary:
         id=spec.id,
         name=spec.name,
         kind=spec.kind,
-        options=dict(spec.options),
+        options=_public_options(spec.options),
         read_only=spec.read_only,
         created_at=spec.created_at,
         has_secret=bool(store.secret_for(spec)),
@@ -194,6 +245,11 @@ async def create_connection(
         raise HTTPException(status_code=409, detail=f"A connection named {name!r} already exists.")
 
     options, secret = _split_options(dict(request.options), request.secret)
+    if _contains_option_credentials(options):
+        raise HTTPException(
+            status_code=422,
+            detail="Credentials must be supplied in the connection secret field, not in options.",
+        )
     spec = ConnectionSpec(name=name, kind=request.kind, options=options)
     if not connection_store.save(spec, secret=secret):
         raise HTTPException(status_code=500, detail="Could not save the connection.")
@@ -230,6 +286,11 @@ async def update_connection(
         raise HTTPException(status_code=409, detail=f"A connection named {name!r} already exists.")
 
     options, secret = _split_options(dict(request.options), request.secret)
+    if _contains_option_credentials(options):
+        raise HTTPException(
+            status_code=422,
+            detail="Credentials must be supplied in the connection secret field, not in options.",
+        )
     updated = ConnectionSpec(
         name=name,
         kind=request.kind,

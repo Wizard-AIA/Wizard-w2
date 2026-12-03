@@ -12,7 +12,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { clearStoredSessionId, getStoredSessionId, onSessionIdChange, storeSessionId, websocketUrl } from "./api"
+import {
+  clearStoredSessionId,
+  getStoredApiKey,
+  getStoredSessionId,
+  onSessionIdChange,
+  storeSessionId,
+  websocketUrl,
+} from "./api"
+import { websocketProtocols } from "./websocket-auth"
 import { createSocketSession, type SocketAction } from "./session-recovery"
 import { recordUsageFrame } from "./usage-store"
 import type { AnalysisMode, Artifact, ChatMessage, Phase, ServerEvent } from "./types"
@@ -223,7 +231,7 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
     // The id this socket sends, which is what the protocol compares the server's answer against.
     const urlSessionId = getStoredSessionId()
     try {
-      socket = new WebSocket(websocketUrl())
+      socket = new WebSocket(websocketUrl(), websocketProtocols(getStoredApiKey()))
     } catch {
       // Construction only throws on a malformed URL. Report it asynchronously so
       // `connect` contains no synchronous setState at all.
@@ -269,17 +277,13 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
       if (isCurrent()) setConnection("error")
     }
 
-    socket.onclose = (event: WebSocketEventMap["close"]) => {
+    socket.onclose = () => {
       if (!isCurrent()) return
       if (heartbeatRef.current) clearInterval(heartbeatRef.current)
       heartbeatRef.current = null
       socketRef.current = null
       socketSessionRef.current.closed()
       setConnection("closed")
-
-      if (event.code === 1008 && !event.reason?.toLowerCase().includes("api key")) {
-        clearStoredSessionId()
-      }
 
       // A close mid-run would otherwise leave the UI spinning forever.
       if (activeIdRef.current) {
@@ -378,7 +382,7 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
   const sendMessage = useCallback(
     (content: string, mode: AnalysisMode) => {
       const trimmed = content.trim()
-      if (!trimmed || isRunning) return
+      if (!trimmed || isRunning) return false
 
       const userMessage = blankUser(trimmed)
       const assistant = { ...blankAssistant(), mode, instruction: trimmed }
@@ -389,9 +393,15 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
       setPhaseNow("routing")
 
       if (!send({ type: "message", content: trimmed, mode })) {
+        commitMessages((previous) =>
+          previous.filter((message) => message.id !== userMessage.id && message.id !== assistant.id),
+        )
         setRunning(false)
         activeIdRef.current = null
+        setRestoredDraft({ text: trimmed, nonce: Date.now() })
+        return false
       }
+      return true
     },
     [commitMessages, isRunning, send, setPhaseNow, setRunning],
   )
@@ -407,13 +417,16 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
   const interrupt = useCallback(
     (content: string, mode: AnalysisMode) => {
       const trimmed = content.trim()
-      if (!trimmed) return
+      if (!trimmed) return false
       if (!runningRef.current) {
-        sendMessage(trimmed, mode)
-        return
+        return sendMessage(trimmed, mode)
       }
       pendingInterruptRef.current = { text: trimmed, mode }
-      if (!send({ type: "message", content: trimmed, mode })) pendingInterruptRef.current = null
+      if (!send({ type: "message", content: trimmed, mode })) {
+        pendingInterruptRef.current = null
+        return false
+      }
+      return true
     },
     [send, sendMessage],
   )
@@ -423,17 +436,16 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
       const approval = message.approval
       if (!approval) return
 
-      commitMessages((previous) =>
-        previous.map((item) => (item.id === message.id ? { ...item, approval: null } : item)),
-      )
-
       // A permission gate is answered in place: the run never stopped, so this
       // frame is a reply, not the start of anything. Rebuilding the turn here
       // would throw away the investigation the paused run is still holding.
       // The run resumes either way — a decline is something it routes around,
       // not something that ends it — so the phase moves on regardless.
       if (approval.id) {
-        send({ type: "approval", approved, id: approval.id })
+        if (!send({ type: "approval", approved, id: approval.id })) return
+        commitMessages((previous) =>
+          previous.map((item) => (item.id === message.id ? { ...item, approval: null } : item)),
+        )
         setPhaseNow("generating")
         return
       }
@@ -442,7 +454,7 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
         commitMessages((previous) =>
           previous.map((item) =>
             item.id === message.id
-              ? { ...item, content: item.content || "Plan rejected.", phase: "done" }
+              ? { ...item, approval: null, content: item.content || "Plan rejected.", phase: "done" }
               : item,
           ),
         )
@@ -454,20 +466,25 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
       const instruction =
         [...messages.slice(0, index)].reverse().find((item) => item.role === "user")?.content ?? ""
 
-      const assistant = { ...blankAssistant(), instruction }
-      activeIdRef.current = assistant.id
-      commitMessages((previous) => [...previous, assistant])
-      setRunning(true)
-      setPhaseNow("routing")
-
-      send({
+      const payload = {
         type: "approval",
         approved: true,
         tool: approval.tool,
         content: instruction,
         plan: approval.plan,
         query: approval.query,
-      })
+      }
+      if (!send(payload)) return
+
+      commitMessages((previous) =>
+        previous.map((item) => (item.id === message.id ? { ...item, approval: null } : item)),
+      )
+
+      const assistant = { ...blankAssistant(), instruction }
+      activeIdRef.current = assistant.id
+      commitMessages((previous) => [...previous, assistant])
+      setRunning(true)
+      setPhaseNow("routing")
     },
     [commitMessages, messages, send, setPhaseNow, setRunning],
   )

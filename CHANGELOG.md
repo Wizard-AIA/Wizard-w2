@@ -36,6 +36,20 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Security
 
+- The WebSocket chat can now authenticate when `API_KEY` is set: the browser sends
+  the key as a subprotocol token, never in the URL.
+- A cloud planner was sent the previous turn's code unfiltered under `schema_only`.
+- The code guard now refuses `posix` and `nt`, and writes through a symlink that
+  leads outside the allowed folders. Runtime helper files and the macOS sandbox
+  profile are written without following links.
+- Saved connections refuse credentials placed in their options and never return
+  them; object-store errors no longer echo the endpoint URL.
+- Under local-only, telemetry is no longer exported to a remote endpoint.
+- Settings no longer print API keys in errors, and the test suite no longer reads
+  your `.env` (blank test values did not override it).
+- A workflow now waits for approval before profiling, and duplicate step IDs are
+  rejected.
+
 - Code from a failed or earlier step is now filtered before a cloud worker sees
   it; the values come back when its answer is run.
 - Under `schema_only`, values could still reach a cloud model through workflow
@@ -96,7 +110,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   in the error instead of moving the session to an empty LM Studio.
 
 - With several tables loaded, the model is now told every table's columns, so it can join the right one. It is no longer also told to re-read some of the files with `read_csv`.
-- Switching to local-only now moves each role to a local provider that has models, and the model list shows what each role will really use instead of the previous cloud model names.
+- Switching data mode never moves a role to another provider or model. Roles the
+  new mode forbids are named on screen, their calls are refused until you pick a
+  model, and a switch to local-only with no local provider at all is refused. The
+  model list shows what each role will really use.
 - A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
 - A busy local model server (503) no longer makes Wizard switch to, and load, a second local model.
 - Wizard never switches chat models on its own. Every failed model call, including
@@ -110,6 +127,37 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 - The first code run of every chat was about ten seconds slower under the sandbox:
   each runtime rebuilt matplotlib's font list. It now starts with the backend's copy.
 - Gemini embeddings ignored `GEMINI_BASE_URL` and always went to Google's host.
+- When the embedding model fails, search still falls back, and now says which model
+  failed, why, and what is standing in: on document upload, during a question that
+  searches documents, and on the Settings page.
+- Attaching a document under "Summaries only" now says its text is still sent to
+  the cloud provider. The setting covers datasets, not documents.
+- The web UI shows errors that were swallowed (data mode, permissions, model list,
+  session refresh), keeps your draft and the approval prompt when the connection
+  drops, and can assign the vision model.
+- A failed web search says so instead of looking like a search with no results.
+- Checking a table in an answer no longer rebuilds every row of the data; on a
+  60,000 row table that took half a second per answer.
+- The answer cache treats a changed provider endpoint as a different setup.
+- A session now remembers each dataset's policy, the permission profile and rulings
+  and the data mode across a restart; busy sessions are not evicted; a model change
+  waits for the running turn; the newest 200 memories are kept, not the oldest.
+- Documents indexed with a different or unrecorded embedding model are re-embedded
+  before ranking. An embedding reply with unusable values falls back instead of
+  failing, and an installed local model that will not load is reported.
+- Replaying a dead-letter entry finds it however old it is, and connection lists
+  show only the end of an S3 access key ID.
+- Docker runtimes restart after their daemon dies, a timeout cannot interrupt the
+  next run, and very large printed output is capped while it streams.
+- Replaying a dead-letter job runs it again; deleting one that does not exist is 404.
+- Malformed CSV rows are counted in a warning instead of dropped silently, and an
+  object-store import cut short by the size limit says it is partial.
+- A pinned `SYSTEM_PROFILE` now sets the context window, and `gemini-2.5-pro` is
+  no longer hidden from the model list.
+- `docker compose` no longer overrides the provider settings in `backend/.env`, and
+  the frontend image takes the API address at build time.
+- `wizard init --base-url` applies to the configured provider, `wizard stop` also
+  ends orphaned children it can verify, and `wizard update` restarts on your ports.
 - Choosing `EXECUTION_BACKEND=docker` no longer runs code on the host when Docker is
   down: the code is refused with the reason. Light turns no longer move to a smaller
   model on their own; only a `FAST_MODEL_NAME` you set does that.
@@ -203,11 +251,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   `SANDBOX_PIDS_LIMIT`.
 - **Plots failing with out-of-memory under the host runtime.** The default ceiling
   is 4 to 8 GiB of address space, and native thread pools are capped at four.
-- **Unreachable Docker ran code inside the API process.** It now falls back to the
-  host runtime, so `HOST_SANDBOX` applies.
+- **Unreachable Docker ran code inside the API process.** It no longer does.
 - **Small local models finish.** Models of 4B or less use the compact loop, are
-  capped at 1,024 output tokens and run with Ollama thinking off. Switching to
-  `local-only` moves cloud-bound roles to a local provider, or is refused.
+  capped at 1,024 output tokens and run with Ollama thinking off.
 - **`WORKER_PROVIDER` and `VISION_PROVIDER`** run those roles on another provider,
   and redaction follows them there.
 - **Cloud outages fail in seconds.** Clients retry once, and a 503/504 says so.

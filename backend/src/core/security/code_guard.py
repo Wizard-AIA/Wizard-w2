@@ -32,6 +32,10 @@ BANNED_MODULES = frozenset(
         "subprocess",
         "shutil",
         "socket",
+        # `posix` exposes filesystem and process primitives without going
+        # through the `os` module (including symlink creation).
+        "posix",
+        "nt",
         "ctypes",
         "importlib",
         "imp",
@@ -224,7 +228,16 @@ def _is_path_allowed(raw_path: str, roots: tuple[str, ...] = ALLOWED_PATH_ROOTS)
     base = roots[0] if roots else "/workspace"
     rooted = posixpath.isabs(cleaned) or cleaned[1:3] == ":/"
     normalised = posixpath.normpath(cleaned if rooted else posixpath.join(base, cleaned))
-    return any(normalised == root.rstrip("/") or normalised.startswith(root.rstrip("/") + "/") for root in roots)
+
+    # Links are followed for POSIX paths only: `posixpath` would treat a Windows
+    # drive path as relative to the backend's own directory.
+    def real(path: str) -> str:
+        return posixpath.realpath(path) if path.startswith("/") else path
+
+    resolved = real(normalised)
+    return any(
+        resolved == real(root.rstrip("/")) or resolved.startswith(real(root.rstrip("/")) + "/") for root in roots
+    )
 
 
 class CodeGuard:

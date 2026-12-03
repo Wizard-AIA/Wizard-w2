@@ -193,7 +193,8 @@ orient (plan) → [plan gate] → loop → verify → answer
 - **Enforcement in `LLMProvider.resolve`** — the one function all LLM call sites pass through.
 - `local-only` **refuses** cloud providers (hard boundary, not preference).
 - Three axes: mode (which providers), policy (how much data), tools (web_search unavailable under local-only).
-- Switching mode clears forbidden role assignments.
+- Switching mode never reassigns a role: forbidden ones are reported (`blocked_roles`)
+  and refused at call time until the user picks.
 - Forbidden encoder degrades to hashing fallback (doesn't raise).
 - See [docs/security.md](../docs/security.md) for full data mode policy.
 
@@ -264,7 +265,8 @@ orient (plan) → [plan gate] → loop → verify → answer
 
 ### Config
 
-- Pydantic-settings singleton reading `backend/.env`.
+- Pydantic-settings singleton reading `backend/.env`. The test suite sets
+  `WIZARD_NO_ENV_FILE=1` so it never opens a developer's file; keys are `repr=False`.
 - `API_PROVIDER` = default provider, not global switch. `MODEL_NAME`/`WORKER_MODEL_NAME`/`VISION_MODEL_NAME` empty by default.
 - `DATA_MODE` empty = derive (`local-only` fresh, `cloud-only` if cloud provider set). `DATA_SCHEMA_ONLY` defaults on.
 - `AGENT_TIER` (`auto`/`compact`/`balanced`/`full`); `auto` inferred from parameter count. Host sizing is a **separate axis**.

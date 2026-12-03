@@ -28,10 +28,12 @@ from __future__ import annotations
 import atexit
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import replace
@@ -130,6 +132,26 @@ def _seed_plot_cache(cache_dir: str) -> None:
         logger.debug("Could not seed the runtime's plot cache", error=str(exc))
 
 
+def _write_runtime_artifact(path: Path, content: str) -> None:
+    """Creates a runtime script without following or replacing workspace links.
+
+    The workspace is writable by generated code. Exclusive creation with
+    ``O_NOFOLLOW`` makes a planted link (including a dangling one) a startup
+    failure instead of allowing the backend to overwrite its target.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as artifact:
+            artifact.write(content)
+    except Exception:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 class HostSession(DaemonClient):
     """One subprocess bound to one user session."""
 
@@ -145,6 +167,7 @@ class HostSession(DaemonClient):
         self.created_at = time.time()
         self._script_path: Path | None = None
         self._bootstrap_path: Path | None = None
+        self._artifact_dir: Path | None = None
         self._plan: SpawnPlan | None = None
         self._auth_token = secrets.token_hex(24)
         self._lock = threading.Lock()
@@ -167,9 +190,15 @@ class HostSession(DaemonClient):
             return
 
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        if self.workspace_dir.is_symlink() or not self.workspace_dir.is_dir():
+            raise RuntimeError("Host runtime workspace must be a real directory.")
         self.port = find_free_port()
-        self._script_path = self.workspace_dir / ".runtime_daemon.py"
-        self._script_path.write_text(
+        self._artifact_dir = Path(tempfile.mkdtemp(prefix="wizard-runtime-"))
+        if self._artifact_dir.is_symlink() or not self._artifact_dir.is_dir():
+            raise RuntimeError("Host runtime artifact directory must be a real directory.")
+        self._script_path = self._artifact_dir / ".runtime_daemon.py"
+        _write_runtime_artifact(
+            self._script_path,
             render_daemon(
                 port=self.port,
                 pid_file=str(self.pid_file),
@@ -182,13 +211,15 @@ class HostSession(DaemonClient):
                 mem_bytes=settings.host_runtime_mem_bytes,
                 auth_token=self._auth_token,
             ),
-            encoding="utf-8",
         )
 
         entry = self._script_path
         policy = policy_for(self.workspace_dir, self.extra_roots)
+        # Runtime source is stored outside the model-writable workspace. The
+        # child needs read access to execute it after containment is applied.
+        policy = replace(policy, readable=(*policy.readable, str(self._artifact_dir)))
         if policy.enabled:
-            entry = self.workspace_dir / ".runtime_bootstrap.py"
+            entry = self._artifact_dir / ".runtime_bootstrap.py"
             self._bootstrap_path = entry
 
         # `plan_spawn` is what actually attempts the Windows workspace label
@@ -207,7 +238,13 @@ class HostSession(DaemonClient):
                 bootstrap_policy = replace(bootstrap_policy, windows_lower_integrity=False)
             if sys.platform == "darwin" and plan.mechanism != "sandbox-exec":
                 bootstrap_policy = replace(bootstrap_policy, macos_sandbox_exec=False)
-            entry.write_text(render_bootstrap(bootstrap_policy, self._script_path), encoding="utf-8")
+            try:
+                _write_runtime_artifact(entry, render_bootstrap(bootstrap_policy, self._script_path))
+            except Exception:
+                # Do not leave our first artifact behind when a planted
+                # bootstrap path prevents the paired artifact from being made.
+                self._script_path.unlink(missing_ok=True)
+                raise
 
         env = _limit_native_thread_pools(_base_environment())
         env["MPLBACKEND"] = "Agg"
@@ -380,6 +417,14 @@ class HostSession(DaemonClient):
                     path.unlink(missing_ok=True)
             except OSError as exc:
                 logger.debug("Could not remove a host runtime file", path=str(path), error=str(exc))
+        artifact_dir, self._artifact_dir = self._artifact_dir, None
+        if artifact_dir is not None:
+            try:
+                shutil.rmtree(artifact_dir)
+            except OSError as exc:
+                logger.debug(
+                    "Could not remove the host runtime artifact directory", path=str(artifact_dir), error=str(exc)
+                )
         logger.info("Host runtime stopped", session=self.session_id)
 
 

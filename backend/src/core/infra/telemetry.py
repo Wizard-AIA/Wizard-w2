@@ -2,6 +2,7 @@ import contextlib
 import os
 
 from src.config import settings
+from src.providers import is_local_url
 from src.utils.logging import logger
 
 
@@ -43,6 +44,33 @@ except ImportError:
     _IS_OTEL_AVAILABLE = False
 
 
+class _DataModeGate:
+    """Drops spans bound for another machine while the data mode is local-only.
+
+    Checked per span, not at startup: the mode can be changed while running.
+    """
+
+    def __init__(self, processor, endpoint: str):
+        self._processor = processor
+        self._local = is_local_url(endpoint)
+
+    def on_start(self, span, parent_context=None):
+        self._processor.on_start(span, parent_context)
+
+    def _on_ending(self, span):  # newer SDKs call this before on_end
+        pass
+
+    def on_end(self, span):
+        if self._local or settings.data_mode != "local-only":
+            self._processor.on_end(span)
+
+    def shutdown(self):
+        self._processor.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000):
+        return self._processor.force_flush(timeout_millis)
+
+
 def setup_telemetry(app=None):
     global _TRACER_PROVIDER
     if not _IS_OTEL_AVAILABLE:
@@ -53,9 +81,8 @@ def setup_telemetry(app=None):
 
     provider = TracerProvider()
     if otlp_endpoint:
-        exporter = OTLPSpanExporter(endpoint=otlp_endpoint)
-        processor = BatchSpanProcessor(exporter)
-        provider.add_span_processor(processor)
+        processor = BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint))
+        provider.add_span_processor(_DataModeGate(processor, otlp_endpoint))
 
     trace.set_tracer_provider(provider)
     _TRACER_PROVIDER = provider

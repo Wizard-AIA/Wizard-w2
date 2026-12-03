@@ -21,7 +21,9 @@ results along with them.
 
 from __future__ import annotations
 
+import math
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -284,6 +286,39 @@ def check_grounding(answer: str, executed_output: str, instruction: str = "") ->
     return report
 
 
+def _table_values(dataframes: list[Any], pd: Any) -> set[str]:
+    """Every column name and value, as the lower-case text a cell is compared with.
+
+    Walked column by column: building a Series per row took half a second on a
+    60,000 row table, on every answer that had a table in it.
+    """
+    values: set[str] = set()
+    for df in dataframes:
+        if isinstance(df, pd.DataFrame):
+            for name, column in df.items():
+                values.add(str(name).strip().lower())
+                values.update(str(value).strip().lower() for value in column)
+        elif isinstance(df, pd.Series):
+            values.add(str(df.name).strip().lower())
+            values.update(str(value).strip().lower() for value in df)
+        else:
+            values.add(str(df).strip().lower())
+    return values
+
+
+def _matches_any(stated: str, value: float, numbers: list[float]) -> bool:
+    """Whether ``_matches`` accepts any of the sorted ``numbers``.
+
+    Only a window around the stated value is tried. It is wider than everything
+    ``_matches`` allows: rounding to the written precision, or 0.5% either way.
+    """
+    if not math.isfinite(value):
+        return value in numbers
+    radius = abs(value) * 0.011 + 10 ** -_decimals(stated)
+    start, end = bisect_left(numbers, value - radius), bisect_right(numbers, value + radius)
+    return any(_matches(stated, numbers[index]) for index in range(start, end))
+
+
 def check_table_grounding(answer_text: str, dataframes: list[Any]) -> dict[str, Any]:
     """Extracts Markdown tables from answer_text and checks grounding against dataframes."""
 
@@ -319,19 +354,10 @@ def check_table_grounding(answer_text: str, dataframes: list[Any]) -> dict[str, 
 
     import pandas as pd
 
-    all_values = []
-    for df in dataframes:
-        if isinstance(df, pd.DataFrame):
-            all_values.extend([str(c) for c in df.columns])
-            for _, row in df.iterrows():
-                all_values.extend([str(v) for v in row.values])
-        elif isinstance(df, pd.Series):
-            all_values.append(str(df.name))
-            all_values.extend([str(v) for v in df.values])
-        else:
-            all_values.append(str(df))
-
-    normalized_values = {v.strip().lower() for v in all_values}
+    normalized_values = _table_values(dataframes, pd)
+    # Parsed once and sorted, so a numeric cell is checked against its neighbours
+    # instead of re-parsing every value in the data.
+    numbers = sorted(n for value in normalized_values if (n := _as_float(value)) is not None and not math.isnan(n))
 
     total_cells = 0
     matched_cells = 0
@@ -352,17 +378,8 @@ def check_table_grounding(answer_text: str, dataframes: list[Any]) -> dict[str, 
                     matched_cells += 1
                 else:
                     cell_num = _as_float(cell)
-                    if cell_num is not None:
-                        matched = False
-                        for val in normalized_values:
-                            val_num = _as_float(val)
-                            if val_num is not None and _matches(cell, val_num):
-                                matched = True
-                                break
-                        if matched:
-                            matched_cells += 1
-                        else:
-                            unmatched.append(cell)
+                    if cell_num is not None and _matches_any(cell, cell_num, numbers):
+                        matched_cells += 1
                     else:
                         unmatched.append(cell)
 

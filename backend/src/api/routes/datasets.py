@@ -27,6 +27,7 @@ from src.api.schemas import (
 )
 from src.config import settings
 from src.core.agent.flow import science_agent
+from src.core.embeddings import embedding_service
 from src.core.ingest.documents import (
     DocumentExtractionError,
     UnsupportedDocumentError,
@@ -44,6 +45,7 @@ from src.core.ingest.loader import (
 )
 from src.core.session import Session
 from src.core.tools.schema_registry import SchemaRegistry
+from src.providers import is_remote_destination, label_for
 from src.utils.logging import logger
 
 
@@ -143,6 +145,33 @@ async def list_datasets(response: Response, session: Session = Depends(get_sessi
     return SessionResponse(**session.describe())
 
 
+def _document_warnings(session: Session, name: str) -> list[str]:
+    """What the person attaching ``name`` needs to know that the upload itself does not show.
+
+    "Summaries only" withholds dataset values. A document is read and searched as
+    text, so it is sent in full to a cloud model or embedder: said, not assumed.
+    """
+    warnings = []
+    if session.data_policy.schema_only and session.data_mode != "local-only":
+        providers = [settings.resolve_provider(session.models.provider_for(role)) for role in ("manager", "worker")]
+        embedder = embedding_service.resolved_remote()
+        if embedder:
+            providers.append(embedder[0])
+        remote = dict.fromkeys(
+            label_for(provider)
+            for provider in providers
+            if is_remote_destination(provider, settings.provider_root_url(provider))
+        )
+        if remote:
+            warnings.append(
+                f"'Summaries only' covers datasets, not documents: the text of {name} is sent to "
+                f"{' and '.join(remote)} so it can be searched and read."
+            )
+    if failure := embedding_service.failure_notice():
+        warnings.append(failure)
+    return warnings
+
+
 @router.post("/documents", response_model=DocumentUploadResponse, dependencies=[Depends(require_api_key)])
 async def upload_document(
     response: Response,
@@ -192,6 +221,7 @@ async def upload_document(
             message="Document attached.",
             document=DocumentSummary(**document.summary()),
             session_id=session.id,
+            warnings=_document_warnings(session, filename),
         )
     finally:
         cleanup_path(temp_path)

@@ -54,6 +54,15 @@ export const API_BASE_URL =
 const SESSION_STORAGE_KEY = "wizard.session-id"
 const API_KEY_STORAGE_KEY = "wizard.api-key"
 
+/** Fired after the model picks or the data mode change, so other panels re-read them. */
+export const SETTINGS_CHANGED = "wizard:settings-changed"
+
+async function announcingChange<T>(change: Promise<T>): Promise<T> {
+  const result = await change
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SETTINGS_CHANGED))
+  return result
+}
+
 export function getStoredApiKey(): string | null {
   if (typeof window !== "undefined") {
     const stored = window.localStorage.getItem(API_KEY_STORAGE_KEY)
@@ -247,10 +256,12 @@ export const api = {
   },
 
   selectModels: (selection: Record<string, string | number | null>) =>
-    request<SessionInfo>("/api/models", {
-      method: "POST",
-      body: JSON.stringify(selection),
-    }),
+    announcingChange(
+      request<SessionInfo>("/api/models", {
+        method: "POST",
+        body: JSON.stringify(selection),
+      }),
+    ),
 
   /**
    * What this session will and will not send anywhere.
@@ -262,7 +273,7 @@ export const api = {
   dataMode: () => request<DataModeInfo>("/api/data-mode"),
 
   setDataMode: (body: { mode?: DataMode; schema_only?: boolean }) =>
-    request<DataModeInfo>("/api/data-mode", { method: "POST", body: JSON.stringify(body) }),
+    announcingChange(request<DataModeInfo>("/api/data-mode", { method: "POST", body: JSON.stringify(body) })),
 
   /** Override the session default for one source; delete to follow it again. */
   setDatasetPolicy: (dataset: string, schemaOnly: boolean) =>
@@ -363,6 +374,7 @@ export const api = {
       message: string
       document: DocumentSummary
       session_id: string
+      warnings?: string[]
     }>("/api/documents", { method: "POST", body: form })
   },
 

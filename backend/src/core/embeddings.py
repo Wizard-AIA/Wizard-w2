@@ -176,6 +176,19 @@ def _assert_host_allowed(url: str) -> None:
             raise RemoteHostBlocked(f"Embedding endpoint host {host!r} resolves to a disallowed address {address}.")
 
 
+def _failure_reason(exc: Exception) -> str:
+    """Why a request failed, in words, without the URL or key the error text can carry."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status:
+        return f"the server answered HTTP {status}"
+    kind = type(exc).__name__
+    if "Timeout" in kind:
+        return f"it did not answer in time ({kind})"
+    if "Connect" in kind:
+        return f"the server could not be reached ({kind})"
+    return f"the request failed ({kind})"
+
+
 #: How long to wait before retrying a remote encoder that could not be reached.
 #: Without this every single encode on an offline machine pays a connect
 #: timeout, and encodes happen several times per question.
@@ -236,6 +249,7 @@ class _RemoteEncoder:
     def __init__(self, provider: str, model: str):
         self.provider = provider
         self.model = model
+        self.last_failure: str | None = None
         self._client: Any = None
         self._lock = threading.Lock()
 
@@ -328,8 +342,9 @@ class _RemoteEncoder:
         url, payload = self._endpoint_and_payload(texts)
         try:
             _assert_host_allowed(url)
-        except RemoteHostBlocked as exc:
-            logger.warning("Refusing to call embedding endpoint", provider=self.provider, error=str(exc))
+        except RemoteHostBlocked:
+            self.last_failure = "endpoint host blocked"
+            logger.warning("Refusing to call embedding endpoint", provider=self.provider)
             return None
         headers = {}
         key = settings.provider_api_key(self.provider)
@@ -347,10 +362,14 @@ class _RemoteEncoder:
                 response.raise_for_status()
                 vectors = self._vectors_from(response.json())
         except Exception as exc:
-            logger.warning("Remote embedding failed", provider=self.provider, model=self.model, error=str(exc))
+            self.last_failure = _failure_reason(exc)
+            logger.warning(
+                "Remote embedding failed", provider=self.provider, model=self.model, reason=self.last_failure
+            )
             return None
 
         if len(vectors) != len(texts) or not all(vectors):
+            self.last_failure = "provider returned an unusable embedding payload"
             logger.warning(
                 "Remote embedding returned an unusable payload",
                 provider=self.provider,
@@ -358,7 +377,19 @@ class _RemoteEncoder:
                 received=len(vectors),
             )
             return None
-        return [np.asarray(vector, dtype=np.float32) for vector in vectors]
+        try:
+            arrays = [np.asarray(vector, dtype=np.float32) for vector in vectors]
+        except (TypeError, ValueError):
+            arrays = []
+        # A lone number converts cleanly too, and is no vector.
+        if not arrays or any(array.ndim != 1 or array.size != arrays[0].size for array in arrays):
+            self.last_failure = "provider returned an unusable embedding payload"
+            logger.warning(
+                "Remote embedding returned values that are not vectors", provider=self.provider, model=self.model
+            )
+            return None
+        self.last_failure = None
+        return arrays
 
 
 class EmbeddingService:
@@ -376,6 +407,8 @@ class EmbeddingService:
         self._remote_checked = False
         self._remote_failed_at = 0.0
         self._remote_failures = 0
+        self.last_failure: str | None = None
+        self.local_failure: str | None = None
         self._fallback: _HashingEncoder | None = None
         self._lock = threading.Lock()
         self._load_failed = use_fallback
@@ -424,6 +457,30 @@ class EmbeddingService:
         """
         remote = self._remote
         return (remote.provider, remote.model) if remote is not None else None
+
+    def failure_notice(self) -> str | None:
+        """What failed, what is standing in for it, and how to choose another. ``None`` when nothing did."""
+        failures = [f for f in (self.last_failure, self.local_failure) if f]
+        if not failures or self._remote is not None:
+            return None
+        using = f"the local model '{self.model_name}'" if self._model is not None else "keyword matching"
+        return (
+            f"{' '.join(failures)} Document search is using {using} instead. "
+            "Check that model, or choose another under Embedding on the Settings page."
+        )
+
+    def reset(self) -> None:
+        """Forgets the resolved encoder and its failures, after the user changes the choice."""
+        with self._lock:
+            self._remote = None
+            self._remote_checked = False
+            self._remote_failures = 0
+            self.last_failure = None
+
+    def ensure_resolved(self) -> None:
+        """Picks the encoder now, so ``encoder_id`` names what the next call will use."""
+        if not self._warming:
+            self._resolve(cold=False)
 
     # ------------------------------------------------------------------ #
     def warm(self, *, block: bool = False, timeout: float | None = None) -> None:
@@ -512,6 +569,7 @@ class EmbeddingService:
             base_url = settings.provider_root_url(provider)
             if is_remote_destination(provider, base_url) and not settings.EMBEDDINGS_REMOTE_ENABLED:
                 self._remote_checked = False
+                self.last_failure = None  # not tried, so nothing is failing
                 return None
             if not allows_provider(settings.data_mode, provider, base_url=base_url):
                 # Embeddings are a role like any other, and text sent to be
@@ -524,10 +582,12 @@ class EmbeddingService:
                     data_mode=settings.data_mode,
                 )
                 self._remote_checked = False
+                self.last_failure = None
                 return None
 
             model = settings.EMBEDDING_REMOTE_MODEL.strip() or self._discover_model(provider)
             if not model:
+                self._record_remote_failure(provider, "(auto-discovery)", "no embedding model was discovered")
                 self._note_remote_failure()
                 return None
 
@@ -538,10 +598,12 @@ class EmbeddingService:
             # is allowed to take as long as a cold load actually takes.
             timeout = settings.EMBEDDING_COLD_TIMEOUT if cold else None
             if candidate.encode_many(["wizard embedding probe"], timeout=timeout) is None:
+                self._record_remote_failure(provider, model, getattr(candidate, "last_failure", None) or "probe failed")
                 self._note_remote_failure()
                 return None
             self._remote = candidate
             self._remote_failures = 0
+            self.last_failure = None
             logger.info("Embeddings served by provider", provider=provider, model=model)
             return self._remote
 
@@ -558,6 +620,13 @@ class EmbeddingService:
         self._remote_failures += 1
         self._remote_failed_at = time.monotonic()
 
+    def _record_remote_failure(self, provider: str, model: str, reason: str) -> None:
+        """Keep a secret-free explanation when the selected remote encoder fails."""
+        self.last_failure = f"The embedding model '{model}' on {provider} failed: {reason}."
+        logger.warning(
+            "Configured embedding encoder failed; using fallback", provider=provider, model=model, reason=reason
+        )
+
     @staticmethod
     def _discover_model(provider: str) -> str:
         """An installed embedding model on ``provider``, or ``""``.
@@ -571,7 +640,14 @@ class EmbeddingService:
 
             models = model_registry.list_models(provider=provider)
         except Exception as exc:
-            logger.warning("Embedding model discovery failed", provider=provider, error=str(exc))
+            # Avoid retaining exception text here: discovery errors can contain
+            # configured endpoint details. The exception type is enough to
+            # distinguish an unavailable registry from an empty model list.
+            logger.warning(
+                "Embedding model discovery failed",
+                provider=provider,
+                reason=f"registry unavailable ({type(exc).__name__})",
+            )
             return ""
         for model in models:
             if "embedding" in (model.capabilities or []):
@@ -600,6 +676,12 @@ class EmbeddingService:
                 # Not installed (the normal case now), no network for the first
                 # download, or too little memory.
                 self._load_failed = True
+                # Not having the package is the normal install, not a failure.
+                # Having it and being unable to load the model is one.
+                if not isinstance(exc, ImportError):
+                    self.local_failure = (
+                        f"The local embedding model '{self.model_name}' could not be loaded ({type(exc).__name__})."
+                    )
                 logger.info(
                     "No local embedding model; using the provider or the hashing encoder",
                     model=self.model_name,
@@ -667,6 +749,11 @@ class EmbeddingService:
             # reason to keep paying for it on every subsequent call.
             self._remote = None
             self._remote_checked = True
+            self._record_remote_failure(
+                remote.provider,
+                remote.model,
+                getattr(remote, "last_failure", None) or "encoding request failed",
+            )
             self._note_remote_failure()
 
         model = self._get_model()
@@ -679,6 +766,7 @@ class EmbeddingService:
                 self._model = None
                 self._load_failed = True
                 logger.warning("Local embedding failed, using fallback", error=str(exc))
+                self.local_failure = f"The local embedding model '{self.model_name}' failed ({type(exc).__name__})."
 
         fallback = self._get_fallback()
         return [fallback.encode(text) for text in texts]

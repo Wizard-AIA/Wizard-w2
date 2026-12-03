@@ -3,7 +3,7 @@
 import { Check, Cloud, HardDrive, Shuffle } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { api } from "@/lib/api"
+import { api, SETTINGS_CHANGED } from "@/lib/api"
 import type { DataMode, DataModeInfo, UsageTotals } from "@/lib/types"
 import { setUsage, useUsage } from "@/lib/usage-store"
 import { cn } from "@/lib/utils"
@@ -49,6 +49,7 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
   const [info, setInfo] = useState<DataModeInfo | null>(null)
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   // Read from the shared store rather than held here: the chat socket learns
   // what a turn cost the moment it ends, and this component is nowhere near it.
@@ -65,6 +66,13 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
 
   useEffect(() => {
     void refresh()
+  }, [refresh])
+
+  // A model picked on another screen can clear (or cause) a blocked role.
+  useEffect(() => {
+    const onChange = () => void refresh()
+    window.addEventListener(SETTINGS_CHANGED, onChange)
+    return () => window.removeEventListener(SETTINGS_CHANGED, onChange)
   }, [refresh])
 
   // Closed on an outside click rather than on a blur: the popover contains
@@ -84,15 +92,16 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
       return
     }
     setSaving(true)
+    setError(null)
     try {
       setInfo(await api.setDataMode({ mode }))
       setOpen(false)
-      // A mode switch can clear a role's provider, so anything showing model
+      // A mode switch can forbid a role's provider, so anything showing model
       // selection has to re-read rather than trust what it already has.
       onChanged?.()
       void refresh()
-    } catch {
-      void refresh()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not change data mode.")
     } finally {
       setSaving(false)
     }
@@ -137,6 +146,7 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
           <p className="px-2 pb-1.5 pt-1 text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
             Where your data may go
           </p>
+          {error && <p role="alert" className="px-2 pb-2 text-[11px] text-warning">{error}</p>}
           {MODES.map((option) => {
             const OptionIcon = option.icon
             const active = option.key === info?.mode
@@ -167,6 +177,11 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
           })}
         </div>
       )}
+      {info?.blocked_roles?.map((sentence) => (
+        <p key={sentence} role="status" className="mt-1 text-[10.5px] leading-snug text-warning">
+          {sentence}
+        </p>
+      ))}
     </div>
   )
 }

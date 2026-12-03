@@ -23,6 +23,11 @@ TEST_CONFIG_DIR = Path(tempfile.mkdtemp(prefix="wizard-test-config-"))
 TEST_SKILLS_BUILTIN_DIR = Path(tempfile.mkdtemp(prefix="wizard-test-skills-builtin-"))
 TEST_SKILLS_PROJECT_DIR = Path(tempfile.mkdtemp(prefix="wizard-test-skills-project-"))
 
+# The developer's `.env` is never opened. Pinning a variable to "" does not
+# override it: `env_ignore_empty` drops blank values, so the file's real API keys
+# and embedding choice reached the suite and one was printed by a failing assert.
+os.environ["WIZARD_NO_ENV_FILE"] = "1"
+
 os.environ.update(
     {
         "ENV": "test",

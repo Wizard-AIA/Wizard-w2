@@ -687,6 +687,10 @@ export function SettingsWorkbench() {
                 </span>
               </div>
 
+              {config?.embeddings_error && (
+                <p role="alert" className="text-[12px] text-warning">{config.embeddings_error}</p>
+              )}
+
               <div className="grid gap-3 sm:grid-cols-2 pt-1">
                 <div>
                   <label className="text-[11.5px] font-semibold uppercase tracking-wider text-muted-foreground block mb-1">

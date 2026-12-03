@@ -271,6 +271,7 @@ class Session:
             data_mode=self.data_mode,
             data_policy=self.data_policy.to_dict(),
             models=self.models.to_dict(),
+            permissions={"profile": self.permissions.profile, "custom": dict(self.permissions.custom)},
             status=status,
         )
 
@@ -1093,6 +1094,12 @@ class SessionManager:
             schema_only=bool(policy_raw.get("schema_only", settings.DATA_SCHEMA_ONLY)),
             per_dataset=dict(policy_raw.get("per_dataset") or {}),
         )
+        permissions_raw = record.get("permissions") or {}
+        if isinstance(permissions_raw, dict):
+            session.permissions = PermissionState(
+                profile=str(permissions_raw.get("profile") or settings.AGENT_PERMISSION_PROFILE),
+                custom=dict(permissions_raw.get("custom") or {}),
+            )
         models_raw = record.get("models") or {}
         session.models = ModelPreferences(
             manager=models_raw.get("manager"),
@@ -1197,7 +1204,11 @@ class SessionManager:
         """Evicts runtime processes for sessions idle beyond the TTL while keeping durable history."""
         cutoff = time.time() - settings.SESSION_TTL_SECONDS
         with self._lock:
-            expired = [sid for sid, session in self._sessions.items() if session.last_seen < cutoff]
+            from src.core.infra.turn_locks import session_busy
+
+            expired = [
+                sid for sid, session in self._sessions.items() if session.last_seen < cutoff and not session_busy(sid)
+            ]
             sessions = [self._sessions.pop(sid) for sid in expired]
         for session in sessions:
             session.evict_runtime()
@@ -1208,10 +1219,12 @@ class SessionManager:
     def _enforce_capacity(self, *, exclude: str | None = None):
         """Evicts runtimes of the least-recently-seen sessions past the configured cap."""
         with self._lock:
+            from src.core.infra.turn_locks import session_busy
+
             overflow = len(self._sessions) - settings.SESSION_MAX_ACTIVE
             if overflow <= 0:
                 return
-            candidates = [s for s in self._sessions.values() if s.id != exclude]
+            candidates = [s for s in self._sessions.values() if s.id != exclude and not session_busy(s.id)]
             ordered = sorted(candidates, key=lambda s: s.last_seen)
             victims = [self._sessions.pop(s.id) for s in ordered[:overflow]]
         for session in victims:

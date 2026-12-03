@@ -21,6 +21,7 @@ What changed
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import os
@@ -450,19 +451,22 @@ class DatasetLoader:
         }
 
         # Count rows cheaply first so we know whether sampling is needed.
-        total_rows = cls._count_rows(path, encoding)
+        total_rows, skipped = cls._count_rows(path, encoding, delimiter)
+        if skipped:
+            noun = "row" if skipped == 1 else "rows"
+            notes.append(f"Skipped {skipped:,} malformed CSV {noun} with too many fields.")
         if total_rows is not None and total_rows > limit:
             frames: list[pd.DataFrame] = []
             # Deterministic systematic sample: keep every Nth row.
             stride = max(1, total_rows // limit)
-            kept = 0
-            for index, chunk in enumerate(pd.read_csv(path, chunksize=100_000, **read_kwargs)):
-                subset = chunk.iloc[::stride] if stride > 1 else chunk
+            kept = seen = 0
+            for chunk in pd.read_csv(path, chunksize=100_000, **read_kwargs):
+                subset = chunk.iloc[(-seen) % stride :: stride] if stride > 1 else chunk
                 frames.append(subset)
                 kept += len(subset)
+                seen += len(chunk)
                 if kept >= limit:
                     break
-                del chunk, index
             df = pd.concat(frames, ignore_index=True).head(limit)
             return df, True, total_rows, notes
 
@@ -569,14 +573,32 @@ class DatasetLoader:
         return encoding, delimiter
 
     @staticmethod
-    def _count_rows(path: Path, encoding: str) -> int | None:
-        """Counts data rows without parsing. Returns None if it cannot be done cheaply."""
+    def _count_rows(path: Path, encoding: str, delimiter: str) -> tuple[int | None, int]:
+        """``(data records, rows pandas will skip)``, from one pass of the C csv reader.
+
+        Records, not lines: a quoted cell may span several lines and blank lines
+        are not rows. A row with more fields than the header (or than the first
+        data row, which pandas reads as an index column) is one pandas drops.
+        """
         try:
-            with open(path, encoding=encoding, errors="ignore") as handle:
-                count = sum(1 for _ in handle)
-            return max(0, count - 1)  # discount the header
+            with open(path, encoding=encoding, errors="ignore", newline="") as handle:
+                rows = csv.reader(handle, delimiter=delimiter)
+                width = len(next(rows, []))
+                records = skipped = 0
+                first = True
+                for row in rows:
+                    if not row or (len(row) == 1 and not row[0].strip()):
+                        continue
+                    if first:
+                        width = max(width, len(row))
+                        first = False
+                    if len(row) > width:
+                        skipped += 1
+                    else:
+                        records += 1
+            return records, skipped
         except Exception:
-            return None
+            return None, 0
 
 
 def safe_write_feather(df: pd.DataFrame, path: Path) -> bool:

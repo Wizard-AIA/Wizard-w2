@@ -51,6 +51,7 @@ export function PermissionControl() {
   const [info, setInfo] = useState<PermissionsInfo | null>(null)
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const refresh = useCallback(async () => {
@@ -79,11 +80,12 @@ export function PermissionControl() {
       return
     }
     setSaving(true)
+    setError(null)
     try {
       setInfo(await api.setPermissions({ profile }))
       setOpen(false)
-    } catch {
-      void refresh()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not change permission profile.")
     } finally {
       setSaving(false)
     }
@@ -119,6 +121,7 @@ export function PermissionControl() {
           <p className="px-2 pb-1.5 pt-1 text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
             Before the agent acts
           </p>
+          {error && <p role="alert" className="px-2 pb-2 text-[11px] text-warning">{error}</p>}
           {PROFILES.map((option) => {
             const OptionIcon = option.icon
             const active = option.key === info?.profile
