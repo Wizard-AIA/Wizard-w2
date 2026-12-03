@@ -53,6 +53,7 @@ def test_lightweight_routing_uses_an_installed_small_model(monkeypatch) -> None:
     from src.core.llm import registry
 
     monkeypatch.setattr(settings, "FAST_MODEL_NAME", "", raising=False)
+    monkeypatch.setattr(settings, "MODEL_NAME", "", raising=False)
     monkeypatch.setattr(
         registry.model_registry,
         "list_models",
@@ -63,6 +64,21 @@ def test_lightweight_routing_uses_an_installed_small_model(monkeypatch) -> None:
     )
 
     assert LLMProvider().model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT) == "qwen2.5:1.5b"
+
+
+def test_a_model_pinned_in_the_environment_is_not_downscaled(monkeypatch) -> None:
+    """MODEL_NAME=qwen3:1.7b greeted and read schemas with llama3.2:1b."""
+    from src.core.llm import registry
+
+    monkeypatch.setattr(settings, "FAST_MODEL_NAME", "", raising=False)
+    monkeypatch.setattr(settings, "MODEL_NAME", "reasoning-14b", raising=False)
+    monkeypatch.setattr(
+        registry.model_registry,
+        "list_models",
+        lambda **_: [ModelInfo(name="tiny:1b", parameter_size="1B", capabilities=["chat"])],
+    )
+
+    assert LLMProvider().model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT) == "reasoning-14b"
 
 
 def test_explicit_model_is_never_downscaled() -> None:

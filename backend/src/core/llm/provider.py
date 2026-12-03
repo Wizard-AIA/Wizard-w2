@@ -229,6 +229,9 @@ class LLMProvider:
             return configured or self.default_model_for(role, provider)
 
         fast_name = settings.FAST_MODEL_NAME.strip()
+        # MODEL_NAME is a choice too: only FAST_MODEL_NAME may take over from it.
+        if not fast_name and settings.MODEL_NAME.strip():
+            return settings.MODEL_NAME.strip()
         from src.core.llm.registry import model_registry
 
         try:

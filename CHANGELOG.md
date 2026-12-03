@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Greetings and schema questions ignored `MODEL_NAME` and went to the smallest
+  installed model. A pinned name is now used unless `FAST_MODEL_NAME` is set.
 - A Parquet, Excel, JSON or TSV upload was saved in the sandbox as CSV text
   under its own name, so code that opened it by name failed. Each is now written
   in its own format.
