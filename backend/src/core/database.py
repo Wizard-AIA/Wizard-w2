@@ -404,9 +404,41 @@ class DatabaseManager:
                         "CREATE VIRTUAL TABLE IF NOT EXISTS vec_memories USING vec0(embedding float[384], +session_id TEXT)"
                     )
 
+                fts_cols = [row["name"] for row in conn.execute("PRAGMA table_info(fts_trajectories)").fetchall()]
+                if fts_cols and fts_cols != ["instruction", "failed_code", "corrected_code"]:
+                    conn.execute("DROP TABLE IF EXISTS fts_trajectories")
                 conn.execute(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS fts_trajectories USING fts5(question, code, content='trajectories', content_rowid='rowid')"
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS fts_trajectories "
+                    "USING fts5(instruction, failed_code, corrected_code, content='trajectories', content_rowid='id')"
                 )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_trajectories_ai AFTER INSERT ON trajectories BEGIN
+                        INSERT INTO fts_trajectories(rowid, instruction, failed_code, corrected_code)
+                        VALUES (new.id, new.instruction, new.failed_code, new.corrected_code);
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_trajectories_ad AFTER DELETE ON trajectories BEGIN
+                        INSERT INTO fts_trajectories(fts_trajectories, rowid, instruction, failed_code, corrected_code)
+                        VALUES ('delete', old.id, old.instruction, old.failed_code, old.corrected_code);
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_trajectories_au AFTER UPDATE ON trajectories BEGIN
+                        INSERT INTO fts_trajectories(fts_trajectories, rowid, instruction, failed_code, corrected_code)
+                        VALUES ('delete', old.id, old.instruction, old.failed_code, old.corrected_code);
+                        INSERT INTO fts_trajectories(rowid, instruction, failed_code, corrected_code)
+                        VALUES (new.id, new.instruction, new.failed_code, new.corrected_code);
+                    END
+                    """
+                )
+                if fts_cols != ["instruction", "failed_code", "corrected_code"]:
+                    conn.execute("INSERT INTO fts_trajectories(fts_trajectories) VALUES ('rebuild')")
             logger.info("SQLite database initialized", path=self.db_path)
         except Exception as e:
             logger.error("Failed to initialize SQLite database", error=str(e))
@@ -1425,6 +1457,68 @@ class DatabaseManager:
     # ------------------------------------------------------------------ #
     # Workflow Runs & Nodes
     # ------------------------------------------------------------------ #
+    def save_workflow_checkpoint(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        name: str,
+        goal: str,
+        status: str,
+        data_mode: str,
+        spec: dict[str, Any],
+        error: str | None = None,
+        created_at: float | None = None,
+        updated_at: float | None = None,
+        nodes: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Atomically saves a workflow run and all node states in one transaction."""
+        now = time.time()
+        created = created_at if created_at is not None else now
+        updated = updated_at if updated_at is not None else now
+        with self._write() as conn:
+            conn.execute(
+                """
+                INSERT INTO workflow_runs (id, session_id, name, goal, status, data_mode, spec, error, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    spec = excluded.spec,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at
+                """,
+                (run_id, session_id, name, goal, status, data_mode, json.dumps(spec), error, created, updated),
+            )
+            for node in nodes or ():
+                res = node.get("result")
+                serialized_result = None if res is None else json.dumps(res, default=str)
+                conn.execute(
+                    """
+                    INSERT INTO workflow_nodes
+                        (run_id, node_id, name, action, status, attempt, result, error, started_at, finished_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id, node_id) DO UPDATE SET
+                        status = excluded.status,
+                        attempt = excluded.attempt,
+                        result = excluded.result,
+                        error = excluded.error,
+                        started_at = COALESCE(excluded.started_at, workflow_nodes.started_at),
+                        finished_at = excluded.finished_at
+                    """,
+                    (
+                        run_id,
+                        node["node_id"],
+                        node["name"],
+                        node["action"],
+                        node["status"],
+                        int(node.get("attempt", 0)),
+                        serialized_result,
+                        node.get("error"),
+                        node.get("started_at"),
+                        node.get("finished_at"),
+                    ),
+                )
+
     def save_workflow_run(
         self,
         *,
@@ -1458,6 +1552,7 @@ class DatabaseManager:
                 )
         except Exception as e:
             logger.error("Failed to save workflow run", run_id=run_id, error=str(e))
+            raise
 
     def get_workflow_run(self, run_id: str) -> dict[str, Any] | None:
         try:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +25,11 @@ _LINE_COMMENT = re.compile(r"--[^\n]*")
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _STRING_LITERAL = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"")
 _FORBIDDEN_SQL_KEYWORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|CALL|MERGE|GRANT|REVOKE|VACUUM|PRAGMA|EXEC|EXECUTE)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|CALL|MERGE|GRANT|REVOKE|VACUUM|PRAGMA|EXEC|EXECUTE|INSTALL|LOAD|EXPORT|IMPORT|SET|RESET|USE)\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_SQL_FUNCTIONS = re.compile(
+    r"\b(read_csv|read_csv_auto|read_parquet|read_json|read_json_auto|read_text|read_blob|http_get|http_post|glob|getenv|sqlite_attach|sqlite_scan|postgres_attach|duckdb_secrets|current_setting)\s*\(",
     re.IGNORECASE,
 )
 _ALLOWED_START = re.compile(r"^\s*(SELECT|WITH|EXPLAIN)\b", re.IGNORECASE)
@@ -65,6 +70,26 @@ def validate_read_only_sql(query: str) -> str:
     match = _FORBIDDEN_SQL_KEYWORDS.search(unquoted)
     if match:
         raise ReadOnlySQLError(f"SQL keyword '{match.group(1).upper()}' is not permitted in read-only queries.")
+    fn_match = _FORBIDDEN_SQL_FUNCTIONS.search(unquoted)
+    if fn_match:
+        raise ReadOnlySQLError(f"SQL function '{fn_match.group(1)}' is not permitted in read-only queries.")
+
+    try:
+        import sqlglot  # type: ignore[import-not-found]
+        from sqlglot import exp  # type: ignore[import-not-found]
+
+        parsed = sqlglot.parse(cleaned, read="duckdb")
+        if len(parsed) != 1 or parsed[0] is None:
+            raise ReadOnlySQLError("Exactly one read-only SQL statement is permitted.")
+        allowed_roots = (exp.Select, exp.Union, exp.Except, exp.Intersect, exp.Subquery)
+        forbidden_nodes = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command)
+        if not isinstance(parsed[0], allowed_roots):
+            raise ReadOnlySQLError("Only read-only SELECT/CTE queries are permitted.")
+        if any(parsed[0].find_all(*forbidden_nodes)):
+            raise ReadOnlySQLError("Nested write or command expressions are not permitted.")
+    except ImportError:
+        pass
+
     return cleaned
 
 
@@ -74,33 +99,62 @@ def _bounded_query(query: str, limit: int) -> str:
     return f"SELECT * FROM ({query}) AS _wizard_q LIMIT {int(limit)}"
 
 
-def _execute_local_tables(tables: dict[str, pd.DataFrame], query: str, limit: int) -> tuple[pd.DataFrame, str]:
+def _sqlite_read_only_authorizer(action: int, *_args: Any) -> int:
+    allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
+    return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
+
+
+def _execute_local_tables(
+    tables: dict[str, pd.DataFrame],
+    query: str,
+    limit: int,
+    *,
+    timeout_s: float = 15.0,
+) -> tuple[pd.DataFrame, str]:
     bounded = _bounded_query(query, limit + 1)
     try:
         import duckdb  # type: ignore[import-not-found]
 
         con = duckdb.connect(database=":memory:")
+        timer: threading.Timer | None = None
         try:
             for name, frame in tables.items():
                 con.register(name, frame)
             if "df" not in tables and tables:
                 con.register("df", next(iter(tables.values())))
+            con.execute("SET enable_external_access = false")
+            con.execute("SET allow_unsigned_extensions = false")
+            con.execute("SET autoinstall_known_extensions = false")
+            con.execute("SET lock_configuration = true")
+            if timeout_s > 0:
+                timer = threading.Timer(timeout_s, con.interrupt)
+                timer.daemon = True
+                timer.start()
             result_df = con.execute(bounded).fetchdf()
             return result_df, "duckdb"
         finally:
+            if timer is not None:
+                timer.cancel()
             con.close()
     except ImportError:
         pass
 
     con = sqlite3.connect(":memory:")
+    timer = threading.Timer(timeout_s, con.interrupt) if timeout_s > 0 else None
     try:
         for name, frame in tables.items():
             frame.to_sql(name, con, index=False, if_exists="replace")
         if "df" not in tables and tables:
             next(iter(tables.values())).to_sql("df", con, index=False, if_exists="replace")
+        con.set_authorizer(_sqlite_read_only_authorizer)
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
         result_df = pd.read_sql_query(bounded, con)
         return result_df, "sqlite"
     finally:
+        if timer is not None:
+            timer.cancel()
         con.close()
 
 
@@ -122,12 +176,14 @@ def run_read_only_sql(
             raise ValueError(f"Unknown connection id: {connection_id!r}")
         if session.data_mode == "local-only" and spec.reaches_network():
             raise PermissionError(f"Connection '{spec.name}' reaches network and is blocked in local-only mode.")
-        if session.permissions.ruling_for("db_connect") == "deny" and not session.permissions.granted(
+        ruling = session.permissions.ruling_for("db_connect")
+        explicit_grant = session.permissions.granted("db_connect", spec.id) or session.permissions.granted(
             "db_connect", spec.name
-        ):
-            raise PermissionError(f"Connection access denied for '{spec.name}'.")
+        )
+        if ruling == "deny" or (ruling == "ask" and not explicit_grant):
+            raise PermissionError(f"Explicit db_connect authorization is required for '{spec.name}'.")
 
-        secret = connection_store.secret(spec.id)
+        secret = connection_store.secret_for(spec)
         connector = build_connector(spec, secret)
         try:
             bounded = _bounded_query(validated, safe_limit + 1)

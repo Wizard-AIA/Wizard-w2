@@ -146,7 +146,7 @@ def build_autonomous_dag(
         )
     )
     dag.add_edge(first_downstream_parent, "investigate")
-    dag.add_edge(first_downstream_parent, "critic")
+    dag.add_edge("investigate", "critic", predicate=EdgePredicate(kind="on_status", value="completed"))
     dag.add_edge("investigate", "synthesize")
     dag.add_edge("critic", "synthesize", predicate=EdgePredicate(kind="always"))
     return dag
@@ -177,7 +177,21 @@ class WorkflowEngine:
 
     def _persist(self, run: WorkflowRun) -> None:
         run.updated_at = time.time()
-        db_mgr.save_workflow_run(
+        nodes_payload = [
+            {
+                "node_id": node.id,
+                "name": node.name,
+                "action": node.action,
+                "status": node.status.value,
+                "attempt": node.retries,
+                "result": node.result,
+                "error": node.error,
+                "started_at": node.started_at,
+                "finished_at": node.finished_at,
+            }
+            for node in run.dag.nodes.values()
+        ]
+        db_mgr.save_workflow_checkpoint(
             run_id=run.id,
             session_id=run.session_id,
             name=run.name,
@@ -188,20 +202,8 @@ class WorkflowEngine:
             error=run.error,
             created_at=run.created_at,
             updated_at=run.updated_at,
+            nodes=nodes_payload,
         )
-        for node in run.dag.nodes.values():
-            db_mgr.upsert_workflow_node(
-                run_id=run.id,
-                node_id=node.id,
-                name=node.name,
-                action=node.action,
-                status=node.status.value,
-                attempt=node.retries,
-                result=node.result,
-                error=node.error,
-                started_at=node.started_at,
-                finished_at=node.finished_at,
-            )
 
     def create_run(
         self,
@@ -286,12 +288,15 @@ class WorkflowEngine:
         emitter: Emitter | None = None,
         max_concurrency: int = 4,
     ) -> asyncio.Task[WorkflowRun]:
-        task = asyncio.ensure_future(
-            self.execute_run(run_id, session, emitter=emitter, max_concurrency=max_concurrency)
-        )
         with self._lock:
+            existing = self._active_tasks.get(run_id)
+            if existing is not None and not existing.done():
+                raise RuntimeError(f"Workflow run {run_id!r} is already running.")
+            task = asyncio.ensure_future(
+                self.execute_run(run_id, session, emitter=emitter, max_concurrency=max_concurrency)
+            )
             self._active_tasks[run_id] = task
-        return task
+            return task
 
     async def execute_run(
         self,
@@ -305,7 +310,13 @@ class WorkflowEngine:
         if run is None:
             raise KeyError(f"Unknown workflow run: {run_id}")
 
+        current_task = asyncio.current_task()
         with self._lock:
+            active = self._active_tasks.get(run_id)
+            if active is not None and active is not current_task and not active.done():
+                raise RuntimeError(f"Workflow run {run_id!r} is already active.")
+            if current_task is not None:
+                self._active_tasks[run_id] = current_task
             self._pause_flags.discard(run_id)
             self._cancel_flags.discard(run_id)
 
@@ -314,6 +325,10 @@ class WorkflowEngine:
         for node in run.dag.nodes.values():
             if node.status == NodeStatus.PAUSED:
                 node.status = NodeStatus.PENDING
+            elif node.status == NodeStatus.RUNNING:
+                node.status = NodeStatus.FAILED
+                node.error = node.error or "Interrupted before commit."
+                node.finished_at = node.finished_at or time.time()
         self._persist(run)
         session_bus.publish(session.id, {"type": "workflow_started", "run_id": run.id, "goal": run.goal})
 
@@ -340,7 +355,6 @@ class WorkflowEngine:
                 if not ready:
                     if run.dag.is_finished():
                         break
-                    # Any paused node pauses the run cleanly so resume() can re-enter later.
                     if any(n.status == NodeStatus.PAUSED for n in run.dag.nodes.values()):
                         run.status = WorkflowStatus.PAUSED
                         self._persist(run)
@@ -353,10 +367,32 @@ class WorkflowEngine:
 
                 await asyncio.gather(*(self._run_node(run, node, session, sem, emitter) for node in ready))
 
+                with self._lock:
+                    if run_id in self._cancel_flags:
+                        run.status = WorkflowStatus.CANCELLED
+                        self._persist(run)
+                        session_bus.publish(session.id, {"type": "workflow_cancelled", "run_id": run.id})
+                        return run
+                    if run_id in self._pause_flags:
+                        run.status = WorkflowStatus.PAUSED
+                        self._persist(run)
+                        session_bus.publish(session.id, {"type": "workflow_paused", "run_id": run.id})
+                        return run
+
                 if any(n.status == NodeStatus.PAUSED for n in run.dag.nodes.values()):
                     run.status = WorkflowStatus.PAUSED
                     self._persist(run)
                     session_bus.publish(session.id, {"type": "workflow_paused", "run_id": run.id})
+                    return run
+
+            with self._lock:
+                if run_id in self._cancel_flags:
+                    run.status = WorkflowStatus.CANCELLED
+                    self._persist(run)
+                    return run
+                if run_id in self._pause_flags:
+                    run.status = WorkflowStatus.PAUSED
+                    self._persist(run)
                     return run
 
             failed_nodes = [n for n in run.dag.nodes.values() if n.status == NodeStatus.FAILED]
@@ -378,7 +414,8 @@ class WorkflowEngine:
             raise
         finally:
             with self._lock:
-                self._active_tasks.pop(run_id, None)
+                if self._active_tasks.get(run_id) is current_task:
+                    self._active_tasks.pop(run_id, None)
 
     async def _run_node(
         self,
@@ -494,6 +531,7 @@ class WorkflowEngine:
             kind="finding",
             content=result.output[:600],
             data={"node_id": node.id},
+            run_id=run.id,
         )
         return {"output": result.output, "image": result.image, "sandboxed": result.sandboxed}
 
@@ -518,6 +556,7 @@ class WorkflowEngine:
             kind="finding",
             content=res.summary,
             data={"columns": res.columns, "rows": res.row_count, "table_key": res.table_key},
+            run_id=run.id,
         )
         return res.to_dict()
 
@@ -530,8 +569,15 @@ class WorkflowEngine:
         mode = str(node.payload.get("mode") or "auto")
         collector = EventCollector()
         res = await orchestrator.run(session=session, instruction=instruction, mode=mode, emitter=collector)
-        if res.status == "error":
-            raise RuntimeError(res.answer or "Analysis failed")
+        if res.status in {"error", "failed"}:
+            raise RuntimeError(res.answer or f"Analysis ended with status={res.status}")
+        if res.status == "awaiting_approval":
+            return {
+                "_pause_workflow": True,
+                "category": "tool_use",
+                "subject": f"analysis_approval:{node.id}",
+                "detail": res.answer or "Approval required to continue analysis.",
+            }
         subagent_manager.mailbox.post(
             session.id,
             sender_id=node.id,
@@ -539,6 +585,7 @@ class WorkflowEngine:
             kind="finding",
             content=res.answer[:800],
             data={"status": res.status, "iterations": res.iterations},
+            run_id=run.id,
         )
         return res.to_dict()
 
@@ -552,6 +599,13 @@ class WorkflowEngine:
         role = SpecialistRole(role_name) if role_name in SpecialistRole._value2member_map_ else SpecialistRole.GENERAL
         goal = str(node.payload.get("goal") or run.goal)
 
+        upstream_evidence = [
+            f"[{edge.source_id}] {str(run.dag.nodes[edge.source_id].result)[:400]}"
+            for edge in run.dag.incoming_edges(node.id)
+            if run.dag.nodes[edge.source_id].status == NodeStatus.COMPLETED
+            and run.dag.nodes[edge.source_id].result is not None
+        ]
+
         async def _runner(agent_id: str, specialist: SpecialistRole, subgoal: str) -> dict[str, Any]:
             if session.df is None:
                 msg = f"[{specialist.value}] No dataset loaded; skipped computation for '{subgoal}'."
@@ -561,19 +615,29 @@ class WorkflowEngine:
                     sender_role=specialist.value,
                     kind="warning",
                     content=msg,
+                    run_id=run.id,
                 )
-                return {"summary": msg, "iterations": 0, "artifacts": []}
+                return {"summary": msg, "iterations": 0, "artifacts": [], "status": "completed"}
 
             child = session.subagent(agent_id)
+            await session.prepare_subagent_workspace(child.id)
             try:
                 collector = EventCollector()
-                prompt = f"[Specialist Role: {specialist.value}] {ROLE_INSTRUCTIONS[specialist]}\nTask: {subgoal}"
+                evidence_block = (
+                    "\nUpstream committed findings:\n" + "\n".join(upstream_evidence) if upstream_evidence else ""
+                )
+                prompt = (
+                    f"[Specialist Role: {specialist.value}] {ROLE_INSTRUCTIONS[specialist]}\n"
+                    f"Task: {subgoal}{evidence_block}"
+                )
                 res = await orchestrator.run(
                     session=child,  # type: ignore[arg-type]
                     instruction=prompt,
                     mode="fast",
                     emitter=collector,
                 )
+                if res.status in {"error", "failed"}:
+                    raise RuntimeError(res.answer or f"Subagent failed with status={res.status}")
                 subagent_manager.mailbox.post(
                     session.id,
                     sender_id=agent_id,
@@ -581,6 +645,7 @@ class WorkflowEngine:
                     kind="finding",
                     content=(res.answer or res.output or "")[:800],
                     data={"status": res.status},
+                    run_id=run.id,
                 )
                 return {
                     "summary": res.answer or res.output,
@@ -589,13 +654,14 @@ class WorkflowEngine:
                     "status": res.status,
                 }
             finally:
-                session.dispose_subagent(agent_id)
+                session.dispose_subagent(child.id)
 
         _record, out = await subagent_manager.spawn(session, role=role, goal=goal, runner=_runner)
         return out
 
     @staticmethod
     async def _handle_gate(run: WorkflowRun, node: DAGNode, session: Session) -> dict[str, Any]:
+        from src.config import settings
         from src.core.agent.consent import ConsentRequest
 
         category = str(node.payload.get("category") or "tool_use")
@@ -613,6 +679,7 @@ class WorkflowEngine:
                     session.id,
                     ConsentRequest(category=category, subject=subject, prompt=detail, detail=detail),
                     None,
+                    timeout=float(getattr(settings, "CONSENT_TIMEOUT_SECONDS", 120.0)),
                 )
             if not decision.approved:
                 raise PermissionError(decision.reason or f"Gate '{node.id}' denied.")
@@ -624,16 +691,24 @@ class WorkflowEngine:
 
     @staticmethod
     async def _handle_synthesize(run: WorkflowRun, node: DAGNode, session: Session) -> dict[str, Any]:
-        mailbox_findings = subagent_manager.mailbox.list(session.id)
-        upstream_outputs = [
-            f"[{edge.source_id}] {run.dag.nodes[edge.source_id].result}"
-            for edge in run.dag.incoming_edges(node.id)
-            if run.dag.nodes[edge.source_id].status == NodeStatus.COMPLETED
-        ]
+        mailbox_findings = subagent_manager.mailbox.list(session.id, run_id=run.id)
+        upstream_results: list[dict[str, Any]] = []
+        for edge in run.dag.incoming_edges(node.id):
+            src_node = run.dag.nodes[edge.source_id]
+            if src_node.status == NodeStatus.COMPLETED:
+                upstream_results.append({"node_id": src_node.id, "action": src_node.action, "result": src_node.result})
+
         summary_lines = [m.content for m in mailbox_findings[-10:] if m.content]
+        if not summary_lines:
+            summary_lines = [
+                f"{item['node_id']}: {str(item['result'])[:600]}"
+                for item in upstream_results
+                if item.get("result") is not None
+            ]
         return {
             "goal": node.payload.get("goal") or run.goal,
-            "upstream_count": len(upstream_outputs),
+            "upstream_count": len(upstream_results),
+            "upstream": upstream_results,
             "findings": summary_lines,
         }
 

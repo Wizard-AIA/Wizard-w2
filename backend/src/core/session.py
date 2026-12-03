@@ -457,9 +457,16 @@ class Session:
         copy and belongs on a worker thread, not on whichever coroutine
         happens to call this. See `prepare_subagent_workspace`.
         """
-        child_id = f"{self.id}{runtime_backend.CHILD_DELIMITER}{branch}"
+        delim = runtime_backend.CHILD_DELIMITER
+        child_id = branch if branch.startswith(f"{self.id}{delim}") else f"{self.id}{delim}{branch}"
         self._subagent_ids.add(child_id)
         return child_id
+
+    def subagent(self, branch: str) -> Any:
+        """Returns an isolated child session proxy scoped under this parent."""
+        from src.core.agent.orchestrator import SubagentSession
+
+        return SubagentSession(self, self.spawn_subagent_id(branch))
 
     async def prepare_subagent_workspace(self, child_id: str) -> None:
         """Snapshots this session's tables into a subagent's workspace.

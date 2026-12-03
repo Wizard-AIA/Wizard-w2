@@ -177,3 +177,88 @@ def test_grading_fails_ungrounded_qualitative_case() -> None:
     res = grading.grade("A1", "ethnicgroup mean is 3.5", "", grounding_ok=False)
     assert res.passed is False
     assert any("ungrounded" in r.lower() for r in res.reasons)
+
+
+def test_remote_ollama_url_blocked_in_local_only_and_redacted_in_hybrid() -> None:
+    from src.core.data_mode import DataPolicy, check_provider, should_redact
+
+    refusal = check_provider("local-only", "ollama", "manager", base_url="https://remote-llm.example.com")
+    assert refusal is not None and "local-only" in refusal
+    assert should_redact("hybrid", DataPolicy(schema_only=True), "ollama", base_url="https://remote-llm.example.com")
+    assert not should_redact("hybrid", DataPolicy(schema_only=True), "ollama", base_url="http://127.0.0.1:11434")
+
+
+def test_session_redaction_checks_all_loaded_datasets(monkeypatch) -> None:
+    import pandas as pd
+
+    from src.core.agent.orchestrator import AnalysisOrchestrator
+
+    sess = session_manager.create()
+    try:
+        sess.data_mode = "hybrid"
+        sess.data_policy.schema_only = False
+        sess.add_dataset("public.csv", pd.DataFrame({"a": [1]}))
+        sess.add_dataset("payroll.csv", pd.DataFrame({"salary": [100]}))
+        sess.data_policy.set_for("public.csv", False)
+        sess.data_policy.set_for("payroll.csv", True)
+        sess.active_dataset = "public.csv"
+        assert AnalysisOrchestrator._session_requires_redaction(sess, "openai") is True
+    finally:
+        session_manager.drop(sess.id)
+
+
+def test_partial_sandbox_confinement_reports_not_sandboxed(monkeypatch) -> None:
+    from src.core import execution
+
+    class PartialRuntime:
+        def sandbox_report(self):
+            return {"filesystem": {"enforced": True}, "network": {"enforced": False}}
+
+    monkeypatch.setattr("src.core.execution.runtime_backend.get_runtime", lambda *a, **kw: PartialRuntime())
+    sandboxed, isolation = execution._runtime_confinement("s1", "host")
+    assert sandboxed is False
+    assert isolation == "process"
+
+
+def test_required_host_sandbox_refuses_inprocess_fallback(monkeypatch) -> None:
+    from src.core.execution import CodeExecutor
+
+    monkeypatch.setattr(settings, "EXECUTION_BACKEND", "host")
+    monkeypatch.setattr(settings, "HOST_SANDBOX", "require")
+    monkeypatch.setattr("src.core.tools.host_runtime.host_runtime_pool.get", lambda *a, **kw: None)
+
+    verdict = CodeExecutor("req-host").execute("x = 1 + 1")
+    assert verdict.ok is False
+    assert verdict.blocked is True
+    assert "HOST_SANDBOX=require" in verdict.blocked_reason
+
+
+def test_daemon_renders_auth_token_and_safe_reset() -> None:
+    source = render_daemon(workspace="/tmp/ws", auth_token="tok-123")
+    assert "AUTH_TOKEN = 'tok-123'" in source
+    assert "hmac.compare_digest" in source
+    assert '"__builtins__": safe_builtins' in source
+
+
+def test_permission_deny_overrides_stale_grant() -> None:
+    from src.core.permissions import PermissionState
+
+    perms = PermissionState(profile="custom")
+    perms.grant("network", "example.com")
+    assert perms.granted("network", "example.com") is True
+    perms.set_ruling("network", "deny")
+    assert perms.granted("network", "example.com") is False
+
+
+def test_sql_blocks_duckdb_file_readers_and_fts_trajectories_rebuilds() -> None:
+    import pytest
+
+    from src.core.tools.sql_tool import ReadOnlySQLError, validate_read_only_sql
+
+    for bad in ("SELECT * FROM read_csv('/etc/passwd')", "INSTALL httpfs", "SET enable_external_access=true"):
+        with pytest.raises(ReadOnlySQLError):
+            validate_read_only_sql(bad)
+
+    with db_mgr._read() as conn:
+        cols = [row["name"] for row in conn.execute("PRAGMA table_info(fts_trajectories)").fetchall()]
+    assert cols == ["instruction", "failed_code", "corrected_code"]

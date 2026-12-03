@@ -295,6 +295,17 @@ class EmbeddingService:
         return self._remote is not None or self._model is not None
 
     @property
+    def encoder_id(self) -> str:
+        """Identifies the active encoder family/model so equal-width vectors never silently mix."""
+        if self._remote is not None:
+            provider = getattr(self._remote, "provider", "remote")
+            model = getattr(self._remote, "model", "unknown")
+            return f"remote:{provider}:{model}"
+        if self._model is not None:
+            return f"local:{settings.EMBEDDING_MODEL}"
+        return "hash:384"
+
+    @property
     def backend(self) -> str:
         """What is actually producing vectors, for the diagnostics readout."""
         if self._remote is not None:
@@ -377,17 +388,28 @@ class EmbeddingService:
         if self._forced_fallback or not settings.EMBEDDINGS_REMOTE_ENABLED:
             return None
         if self._remote is not None:
+            cached_provider = getattr(self._remote, "provider", None)
+            if cached_provider:
+                cached_url = settings.provider_root_url(cached_provider)
+                if not allows_provider(settings.data_mode, cached_provider, base_url=cached_url):
+                    return None
             return self._remote
         if self._remote_checked and (time.monotonic() - self._remote_failed_at) < self._retry_after:
             return None
 
         with self._lock:
             if self._remote is not None:
+                cached_provider = getattr(self._remote, "provider", None)
+                if cached_provider:
+                    cached_url = settings.provider_root_url(cached_provider)
+                    if not allows_provider(settings.data_mode, cached_provider, base_url=cached_url):
+                        return None
                 return self._remote
             self._remote_checked = True
 
             provider = settings.resolve_provider(settings.EMBEDDING_PROVIDER or None)
-            if not allows_provider(settings.data_mode, provider):
+            base_url = settings.provider_root_url(provider)
+            if not allows_provider(settings.data_mode, provider, base_url=base_url):
                 # Embeddings are a role like any other, and text sent to be
                 # embedded is data. Degrade to the hashing encoder rather than
                 # raise: retrieval getting worse is survivable, a failed question

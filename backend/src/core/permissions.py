@@ -173,8 +173,12 @@ class PermissionState:
                 "once, deliberately -- not by a profile."
             )
         self.custom[category_key] = resolved
+        if resolved == "deny":
+            self.grants = {pair for pair in self.grants if pair[0] != category_key}
 
     def granted(self, category_key: str, subject: str = "") -> bool:
+        if self.ruling_for(category_key) == "deny":
+            return False
         return (category_key, subject) in self.grants
 
     def grant(self, category_key: str, subject: str = "") -> None:

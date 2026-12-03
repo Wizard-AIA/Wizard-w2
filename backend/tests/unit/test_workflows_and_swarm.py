@@ -219,3 +219,79 @@ def test_workflows_api_endpoints() -> None:
     bad_sql = client.post("/api/workflows/sql", headers=headers, json={"query": "DROP TABLE df"})
     assert bad_sql.status_code == 400
     client.delete("/api/session", headers=headers)
+
+
+def test_dag_patch_is_atomic_on_cycle_failure() -> None:
+    dag = ExecutionDAG()
+    dag.add_node(DAGNode(id="a", name="A", action="code"))
+    dag.add_node(DAGNode(id="b", name="B", action="code"))
+    dag.add_edge("a", "b")
+
+    with pytest.raises(ValueError, match="cycle"):
+        dag.apply_patch(
+            add_nodes=[DAGNode(id="c", name="C", action="code")],
+            add_edges=[("b", "a", None)],
+        )
+    assert "c" not in dag.nodes
+
+
+@pytest.mark.asyncio
+async def test_workflow_prevents_duplicate_background_and_recovers_stranded_running() -> None:
+    import asyncio
+
+    sess = session_manager.create()
+    try:
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _slow(run, node, session):
+            started.set()
+            await release.wait()
+            return {"ok": True}
+
+        workflow_engine.register_handler("test_slow", _slow)
+        dag = ExecutionDAG()
+        dag.add_node(DAGNode(id="s1", name="Slow", action="test_slow"))
+        run = workflow_engine.create_run(sess, name="Dup Test", goal="Prevent duplicate", dag=dag)
+
+        task = workflow_engine.start_background(run.id, sess)
+        await started.wait()
+        with pytest.raises(RuntimeError, match="already running"):
+            workflow_engine.start_background(run.id, sess)
+        release.set()
+        await task
+
+        # Stranded RUNNING node after restart recovers deterministically to FAILED instead of hanging
+        dag2 = ExecutionDAG()
+        n = DAGNode(id="stranded", name="Stranded", action="synthesize")
+        n.status = NodeStatus.RUNNING
+        dag2.add_node(n)
+        run2 = workflow_engine.create_run(sess, name="Recover", goal="Recover stranded", dag=dag2)
+        resumed = await workflow_engine.execute_run(run2.id, sess)
+        assert resumed.status == WorkflowStatus.FAILED
+        assert resumed.dag.nodes["stranded"].status == NodeStatus.FAILED
+    finally:
+        session_manager.drop(sess.id)
+
+
+@pytest.mark.asyncio
+async def test_subagent_child_session_and_mailbox_run_isolation() -> None:
+    sess = session_manager.create()
+    mgr = SubagentManager()
+    try:
+        child = sess.subagent("profiler-1")
+        assert child.id != sess.id
+        assert sess.id in child.id
+
+        mgr.mailbox.post(sess.id, sender_id="n1", sender_role="profiler", kind="finding", content="Run 1", run_id="r1")
+        mgr.mailbox.post(sess.id, sender_id="n2", sender_role="profiler", kind="finding", content="Run 2", run_id="r2")
+        assert [m.content for m in mgr.mailbox.list(sess.id, run_id="r1")] == ["Run 1"]
+
+        async def _fail_runner(agent_id, role, goal):
+            return {"summary": "bad", "iterations": 1, "artifacts": [], "status": "failed"}
+
+        rec, _ = await mgr.spawn(sess, role=SpecialistRole.CRITIC, goal="Check", runner=_fail_runner)
+        assert rec.status == "failed"
+    finally:
+        mgr.forget_session(sess.id)
+        session_manager.drop(sess.id)

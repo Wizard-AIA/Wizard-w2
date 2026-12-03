@@ -339,9 +339,12 @@ class SubagentSession:
     """
 
     def __init__(self, parent: Session, child_id: str):
+        from src.core.session import TaskState
+
         self._parent = parent
         self.id = child_id
         self.executor = CodeExecutor(child_id)
+        self.task = TaskState()
 
     @property
     def workspace(self):
@@ -385,6 +388,31 @@ class AnalysisOrchestrator:
     @staticmethod
     def _manager_model(state: RunState, session: Session) -> str | None:
         return state.manager_model or session.models.manager
+
+    @staticmethod
+    def _session_requires_redaction(session: Session, provider: str | None) -> bool:
+        """True when prompts bound for *provider* must omit cell values across all loaded sources."""
+        from src.providers import describe
+
+        resolved = settings.resolve_provider(provider)
+        descriptor = describe(resolved)
+        style = descriptor.api_style if descriptor else "openai"
+        base_url = (
+            settings.provider_root_url(resolved) if style == "ollama" else settings.provider_openai_base_url(resolved)
+        )
+        if not session.datasets:
+            return should_redact(session.data_mode, session.data_policy, resolved, base_url=base_url)
+        return any(
+            should_redact(
+                session.data_mode,
+                session.data_policy,
+                resolved,
+                handle.name,
+                handle.origin,
+                base_url=base_url,
+            )
+            for handle in session.datasets.values()
+        )
 
     @staticmethod
     def _budget(state: RunState, session: Session, purpose: str, prompt: str, role: LLMRole) -> int:
@@ -1280,11 +1308,18 @@ class AnalysisOrchestrator:
     # Web search
     # ------------------------------------------------------------------ #
     async def _run_search(self, state: RunState, session: Session, query: str, emitter: Emitter | None):
-        # Re-checked here: the mode can change between the approval and the run.
+        # Re-checked here: the mode or permission profile can change between approval and run.
         if not tool_allowed(session.data_mode, "web_search"):
             refusal = tool_refusal("web_search")
             state.warnings.append(refusal)
             await emit(emitter, EventType.WARNING, content=refusal)
+            return
+        if session.permissions.ruling_for("network") == "deny" and not session.permissions.granted("network", query):
+            refusal = denial_reason("network", query, asked=False)
+            state.warnings.append(refusal)
+            await emit(emitter, EventType.WARNING, content=refusal)
+            return
+        if not await self._permit(state, session, emitter, "network", query, f"Search the web for: {query}"):
             return
 
         state.phase = Phase.SEARCHING
@@ -2510,7 +2545,10 @@ class AnalysisOrchestrator:
             status, detail = cached
         else:
             try:
-                verification_prompt = create_verification_prompt(state.instruction, state.code, state.output)
+                prompt_output = state.output
+                if self._session_requires_redaction(session, session.models.worker_provider):
+                    prompt_output = "[REDACTED under hybrid schema_only policy]"
+                verification_prompt = create_verification_prompt(state.instruction, state.code, prompt_output)
                 raw = await llm_provider.acomplete(
                     verification_prompt,
                     role=LLMRole.WORKER,
@@ -2846,12 +2884,18 @@ class AnalysisOrchestrator:
                 state.investigation.note_assumption(note)
                 await emit(emitter, EventType.ASSUMPTION, text=note, kind="dataset")
 
+        answer_output = state.output
+        answer_findings = state.investigation.findings
+        if self._session_requires_redaction(session, session.models.manager_provider):
+            answer_output = "[REDACTED under hybrid schema_only policy]"
+            answer_findings = ["Findings withheld from remote manager prompt under hybrid schema_only policy."]
+
         prompt = create_answer_prompt(
             state.instruction,
             state.code or "# No code was needed: this was answered from the dataset's schema and profile.",
-            state.output,
+            answer_output,
             state.plan,
-            findings=state.investigation.findings,
+            findings=answer_findings,
             assumptions=state.investigation.assumptions,
             verification=state.verification,
             critic_findings=[
@@ -3094,9 +3138,15 @@ class AnalysisOrchestrator:
             await emit(emitter, EventType.ASSUMPTION, text=note, kind="summary")
 
         quality = Evaluator.score_execution(state.output, instruction=state.instruction)
-        if state.code:
-            # Working memory feeds later plans. A schema question or a failed
-            # turn has no solution in it worth carrying into an unrelated task.
+        confidence_verdict = (state.analysis.confidence or {}).get("verdict")
+        if (
+            state.code
+            and not state.blocked
+            and state.grounding.ok
+            and confidence_verdict not in {"cannot_answer", "insufficient_evidence"}
+        ):
+            # Working memory feeds later plans. Unverified, blocked, or failed
+            # turns must not poison future planning context.
             working_memory.add_interaction(
                 instruction=state.instruction,
                 plan=state.plan,

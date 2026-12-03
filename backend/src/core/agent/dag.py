@@ -214,16 +214,19 @@ class ExecutionDAG:
         add_edges: list[tuple[str, str, EdgePredicate | None]] | None = None,
         skip_node_ids: list[str] | None = None,
     ) -> None:
-        """Applies an adaptive mid-run workflow mutation while preserving cycle invariants."""
+        """Applies an adaptive mid-run workflow mutation atomically while preserving cycle invariants."""
+        candidate = ExecutionDAG.from_dict(self.to_dict())
         for node in add_nodes or ():
-            if node.id not in self.nodes:
-                self.add_node(node)
+            if node.id not in candidate.nodes:
+                candidate.add_node(DAGNode.from_dict(node.to_dict()) if hasattr(node, "to_dict") else node)
         for src, dst, predicate in add_edges or ():
-            self.add_edge(src, dst, predicate=predicate)
+            candidate.add_edge(src, dst, predicate=predicate)
         for node_id in skip_node_ids or ():
-            node = self.nodes.get(node_id)
+            node = candidate.nodes.get(node_id)
             if node is not None and node.status == NodeStatus.PENDING:
                 node.status = NodeStatus.SKIPPED
+        self.nodes = candidate.nodes
+        self.edges = candidate.edges
 
     def is_finished(self) -> bool:
         terminal = {NodeStatus.COMPLETED, NodeStatus.FAILED, NodeStatus.SKIPPED}

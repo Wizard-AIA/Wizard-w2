@@ -111,8 +111,11 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
         # Spawning failed -- a locked-down host, no interpreter on PATH. The
         # in-process interpreter still works, so the session degrades instead
         # of failing outright.
+        from src.core.tools.daemon import DaemonUnavailableError
         from src.utils.logging import logger
 
+        if settings.HOST_SANDBOX == "require":
+            raise DaemonUnavailableError("Host sandbox is required (HOST_SANDBOX=require) but runtime failed to start.")
         logger.warning("Host runtime unavailable; falling back to in-process execution", session=session_id)
         return None
 
