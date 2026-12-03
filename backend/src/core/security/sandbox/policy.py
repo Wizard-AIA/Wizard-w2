@@ -39,6 +39,8 @@ class SandboxPolicy:
     mem_bytes: int = 0
     #: Ceiling on processes in the child's job. 0 means uncapped.
     max_processes: int = 0
+    #: Explanation of how the POSIX RLIMIT_NPROC target was derived.
+    process_limit_detail: str = ""
     #: ``off`` / ``best-effort`` / ``require``.
     mode: str = "best-effort"
     #: Directory used for the caches redirected out of the user's home.
@@ -83,6 +85,7 @@ class SandboxPolicy:
             "network": self.network,
             "mem_bytes": self.mem_bytes,
             "max_processes": self.max_processes,
+            "process_limit_detail": self.process_limit_detail,
             "mode": self.mode,
             "cache_dir": self.cache_dir,
             "extra_roots": list(self.extra_roots),
@@ -98,6 +101,7 @@ class SandboxPolicy:
             network=payload.get("network") or "deny",
             mem_bytes=int(payload.get("mem_bytes") or 0),
             max_processes=int(payload.get("max_processes") or 0),
+            process_limit_detail=payload.get("process_limit_detail") or "",
             mode=payload.get("mode") or "best-effort",
             cache_dir=payload.get("cache_dir") or "",
             extra_roots=tuple(payload.get("extra_roots") or ()),
@@ -182,6 +186,21 @@ def policy_for(workspace: Path, extra_roots: tuple[str, ...] = ()) -> SandboxPol
     workspace = Path(workspace)
     cache_dir = workspace / ".cache"
 
+    process_limit = settings.SANDBOX_PIDS_LIMIT
+    process_limit_detail = "Windows job-object limit" if sys.platform == "win32" else ""
+    if sys.platform != "win32" and process_limit > 0:
+        from src.core.security.sandbox.processes import current_uid_processes
+
+        try:
+            baseline = current_uid_processes()
+        except (OSError, AttributeError, ValueError) as exc:
+            process_limit = 0
+            process_limit_detail = f"RLIMIT_NPROC not applied: same-user baseline could not be counted ({exc})"
+        else:
+            allowance = process_limit
+            process_limit += baseline
+            process_limit_detail = f"same-user baseline {baseline} + sandbox allowance {allowance}"
+
     writable = [str(workspace)]
     writable.extend(str(Path(root)) for root in extra_roots)
 
@@ -192,7 +211,8 @@ def policy_for(workspace: Path, extra_roots: tuple[str, ...] = ()) -> SandboxPol
         readable=(*_interpreter_roots(), str(Path(__file__).with_name("child.py"))),
         network=settings.HOST_SANDBOX_NETWORK,
         mem_bytes=settings.host_runtime_mem_bytes,
-        max_processes=settings.SANDBOX_PIDS_LIMIT,
+        max_processes=process_limit,
+        process_limit_detail=process_limit_detail,
         mode=settings.HOST_SANDBOX,
         cache_dir=str(cache_dir),
         extra_roots=tuple(extra_roots),

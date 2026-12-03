@@ -24,15 +24,59 @@ from src.core.tools.daemon import PROBE_MODULES, render_daemon
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     ("setting", "expected"),
-    [("inprocess", "inprocess"), ("host", "host"), ("docker", "inprocess")],
+    [("inprocess", "inprocess"), ("host", "host"), ("docker", "host")],
 )
 def test_backend_selection_follows_the_setting(monkeypatch, setting: str, expected: str) -> None:
-    """An unavailable Docker daemon falls back to the requested compatibility
-    mode, in-process execution, and readiness separately reports that it is
-    unsafe for the production confinement profile.
-    """
+    """Unavailable Docker degrades to a host child, never unisolated exec."""
     monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", setting, raising=False)
     assert runtime_backend.active_backend() == expected
+
+
+def test_docker_fallback_still_uses_host_when_containment_is_required(monkeypatch) -> None:
+    monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", "docker", raising=False)
+    monkeypatch.setattr("src.config.settings.HOST_SANDBOX", "require", raising=False)
+    monkeypatch.setattr("src.config.settings.SANDBOX_ENABLED", False, raising=False)
+
+    assert runtime_backend.active_backend() == "host"
+
+
+def test_docker_fallback_refuses_if_required_host_runtime_cannot_start(monkeypatch) -> None:
+    from src.core.tools.daemon import DaemonUnavailableError
+    from src.core.tools.host_runtime import host_runtime_pool
+
+    monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", "docker", raising=False)
+    monkeypatch.setattr("src.config.settings.HOST_SANDBOX", "require", raising=False)
+    monkeypatch.setattr("src.config.settings.SANDBOX_ENABLED", False, raising=False)
+    monkeypatch.setattr(host_runtime_pool, "get", lambda session_id, create: None)
+    monkeypatch.setattr(host_runtime_pool, "start_errors", {"session": "cannot enforce filesystem"})
+
+    with pytest.raises(DaemonUnavailableError, match="HOST_SANDBOX=require"):
+        runtime_backend.get_runtime("session")
+
+
+def test_default_host_runtime_limit_allows_scientific_stack_virtual_memory(monkeypatch) -> None:
+    from src.config import Settings, parse_memory
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    monkeypatch.delenv("HOST_RUNTIME_MEM_LIMIT", raising=False)
+    monkeypatch.delenv("LOCAL_RUNTIME_MEM_LIMIT", raising=False)
+    derived = Settings()
+    assert parse_memory(derived.HOST_RUNTIME_MEM_LIMIT) >= 4 * 1024**3
+    assert parse_memory(Settings(SANDBOX_MEM_LIMIT="1g").HOST_RUNTIME_MEM_LIMIT) >= 4 * 1024**3
+    assert Settings(HOST_RUNTIME_MEM_LIMIT="2g").HOST_RUNTIME_MEM_LIMIT == "2g"
+
+
+@pytest.mark.parametrize(("cores", "expected"), [(2, "2"), (64, "4")])
+def test_host_runtime_caps_native_thread_pools(monkeypatch, cores: int, expected: str) -> None:
+    from src.core.tools.host_runtime import _limit_native_thread_pools
+
+    monkeypatch.setattr("src.core.tools.host_runtime.os.cpu_count", lambda: cores)
+    environment = _limit_native_thread_pools({"OPENBLAS_NUM_THREADS": "32"})
+
+    assert environment["OPENBLAS_NUM_THREADS"] == expected
+    assert environment["OMP_NUM_THREADS"] == expected
+    assert environment["ARROW_IO_THREADS"] == expected
+    assert environment["MALLOC_ARENA_MAX"] == "2"
 
 
 @pytest.mark.parametrize("legacy", ["auto", "local"])

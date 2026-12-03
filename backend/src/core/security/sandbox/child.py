@@ -338,9 +338,9 @@ def _apply_memory_limit(mem_bytes: int) -> tuple[bool, str]:
     return True, f"RLIMIT_AS {mem_bytes} bytes"
 
 
-def _apply_process_limit(max_processes: int) -> tuple[bool, str]:
+def _apply_process_limit(max_processes: int, detail: str = "") -> tuple[bool, str]:
     if max_processes <= 0:
-        return False, "no ceiling configured"
+        return False, detail or "no ceiling configured"
     try:
         import resource
     except ImportError:
@@ -351,7 +351,13 @@ def _apply_process_limit(max_processes: int) -> tuple[bool, str]:
         resource.setrlimit(resource.RLIMIT_NPROC, (ceiling, hard))
     except (ValueError, OSError, AttributeError) as exc:
         return False, f"RLIMIT_NPROC was refused ({exc})"
-    return True, f"RLIMIT_NPROC {max_processes}"
+    suffix = f" ({detail})" if detail else ""
+    applied = f"RLIMIT_NPROC ceiling {ceiling}"
+    if ceiling < max_processes:
+        applied += f" (requested {max_processes}, clamped to the hard limit)"
+    if suffix:
+        applied += suffix
+    return True, applied
 
 
 # --------------------------------------------------------------------------- #
@@ -402,7 +408,9 @@ def apply_policy(policy: dict) -> dict:
             )
 
     report["memory"] = _feature(*_apply_memory_limit(int(policy.get("mem_bytes") or 0)))
-    report["processes"] = _feature(*_apply_process_limit(int(policy.get("max_processes") or 0)))
+    report["processes"] = _feature(
+        *_apply_process_limit(int(policy.get("max_processes") or 0), str(policy.get("process_limit_detail") or ""))
+    )
     return report
 
 

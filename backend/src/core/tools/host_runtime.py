@@ -51,6 +51,10 @@ from src.core.tools.daemon import DaemonClient, find_free_port, render_daemon
 from src.utils.logging import logger
 
 
+#: Enough for analysis to stay parallel without reserving per core.
+_MAX_NATIVE_THREADS = 4
+
+
 def _base_environment() -> dict[str, str]:
     """Minimal environment for the child runtime so backend secrets/API keys never leak."""
     keep = (
@@ -70,6 +74,27 @@ def _base_environment() -> dict[str, str]:
         "SSL_CERT_DIR",
     )
     return {name: os.environ[name] for name in keep if name in os.environ}
+
+
+def _limit_native_thread_pools(env: dict[str, str]) -> dict[str, str]:
+    """Caps BLAS and Arrow pools so their reservations fit under ``RLIMIT_AS``.
+
+    Each thread reserves address space (stack, BLAS buffer, glibc arena), so
+    pools sized to a many-core host exhaust a ceiling the data never touched.
+    """
+    threads = str(min(_MAX_NATIVE_THREADS, os.cpu_count() or 1))
+    for name in (
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "NUMEXPR_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+        "BLIS_NUM_THREADS",
+        "ARROW_IO_THREADS",
+    ):
+        env[name] = threads
+    env["MALLOC_ARENA_MAX"] = "2"
+    return env
 
 
 class HostSession(DaemonClient):
@@ -151,7 +176,7 @@ class HostSession(DaemonClient):
                 bootstrap_policy = replace(bootstrap_policy, macos_sandbox_exec=False)
             entry.write_text(render_bootstrap(bootstrap_policy, self._script_path), encoding="utf-8")
 
-        env = _base_environment()
+        env = _limit_native_thread_pools(_base_environment())
         env["MPLBACKEND"] = "Agg"
         # Matplotlib, fontconfig and pip cache under the user's home, which no
         # writable root covers -- so an unredirected child fails on `import

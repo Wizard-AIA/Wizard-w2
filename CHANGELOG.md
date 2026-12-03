@@ -69,6 +69,13 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Code runtime failing to start on busy Linux and macOS accounts.** The process
+  limit counted every process the user already had; it is now that baseline plus
+  `SANDBOX_PIDS_LIMIT`.
+- **Plots failing with out-of-memory under the host runtime.** The default ceiling
+  is 4 to 8 GiB of address space, and native thread pools are capped at four.
+- **Unreachable Docker ran code inside the API process.** It now falls back to the
+  host runtime, so `HOST_SANDBOX` applies.
 - **Small local models finish.** Models of 4B or less use the compact loop, are
   capped at 1,024 output tokens and run with Ollama thinking off. Switching to
   `local-only` moves cloud-bound roles to a local provider, or is refused.

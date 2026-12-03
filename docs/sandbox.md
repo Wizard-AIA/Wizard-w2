@@ -17,6 +17,9 @@
   `RLIMIT_AS` is deliberately left off here — Docker already enforces the
   ceiling, and a soft limit inside a hard-limited cgroup turns an OOM kill into
   a confusing `MemoryError`.
+- If the Docker daemon is unavailable, `EXECUTION_BACKEND=docker` degrades to
+  the host subprocess. `HOST_SANDBOX=require` still refuses to run if that host
+  cannot apply the required filesystem and network boundaries.
 - The image tag carries the tier (`settings.sandbox_image`), so switching
   `SANDBOX_TIER` builds a new image instead of reusing one with different
   libraries.
@@ -86,6 +89,12 @@ the spelling.
 `create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` and the
 handled-access set masked to what that ABI admits. Then a seccomp-bpf filter
 refusing `socket()` for `AF_INET`/`AF_INET6`/`AF_PACKET`/`AF_NETLINK`.
+`RLIMIT_NPROC` counts threads for the real UID, not just this runtime. Before
+spawning, the parent counts same-UID threads from `/proc` and requests a child
+ceiling of that baseline plus `SANDBOX_PIDS_LIMIT`; any hard-limit clamp is
+reported with the effective ceiling. If the baseline cannot be read, it leaves
+this limit unapplied and reports why. The allowance is headroom for generated
+code, not a machine-wide user-process ceiling.
 
 #### macOS
 
@@ -112,6 +121,9 @@ What the profile grants, and why each line is load-bearing:
   environment rooted at or above the home directory.
 
 macOS refuses `RLIMIT_AS`, so memory is not capped there.
+`RLIMIT_NPROC` counts same-UID processes on macOS. The parent counts them using
+libproc without launching a helper and adds `SANDBOX_PIDS_LIMIT` as headroom;
+the effective ceiling and any clamp are reported.
 
 #### Windows
 
@@ -160,6 +172,12 @@ same protocol, no image. This is the default backend.
 - `RLIMIT_AS` from `HOST_RUNTIME_MEM_LIMIT` on POSIX. **Windows has no
   equivalent without pywin32** — do not claim otherwise in the UI.
   `LOCAL_RUNTIME_*` is still accepted as an alias.
+- The default `HOST_RUNTIME_MEM_LIMIT` is derived independently from Docker's
+  cgroup limit: 4 GiB minimum, up to 8 GiB at one quarter of detected RAM. This
+  is a virtual-address-space ceiling, so the runtime caps BLAS, OpenMP, NumExpr,
+  VecLib, BLIS and Arrow I/O pools at four threads, and glibc at two arenas, to
+  keep reservations from growing with the core count. Set
+  `HOST_RUNTIME_MEM_LIMIT` explicitly to override the ceiling.
 - Interrupt: `SIGINT` on POSIX, `CTRL_BREAK_EVENT` on Windows — which needs
   `CREATE_NEW_PROCESS_GROUP` at spawn, or the signal reaches the API process.
 - `get()` restarts a child that has exited (OOM kill, crash).

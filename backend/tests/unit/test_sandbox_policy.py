@@ -89,6 +89,32 @@ def test_interpreter_roots_are_readable_but_never_writable(workspace: Path, monk
     assert not set(built.readable) & set(built.writable)
 
 
+def test_process_limit_adds_same_uid_baseline_to_the_sandbox_allowance(workspace: Path, monkeypatch) -> None:
+    monkeypatch.setattr("src.config.settings.SANDBOX_PIDS_LIMIT", 256)
+    monkeypatch.setattr(policy_module, "_interpreter_roots", lambda: ("/usr",))
+    monkeypatch.setattr("src.core.security.sandbox.processes.current_uid_processes", lambda: 485)
+
+    built = policy_for(workspace)
+
+    assert built.max_processes == 741
+    assert built.process_limit_detail == "same-user baseline 485 + sandbox allowance 256"
+    assert SandboxPolicy.from_dict(built.to_dict()) == built
+
+
+def test_process_limit_is_reported_unapplied_if_baseline_cannot_be_counted(workspace: Path, monkeypatch) -> None:
+    def unavailable():
+        raise OSError("procfs unavailable")
+
+    monkeypatch.setattr("src.config.settings.SANDBOX_PIDS_LIMIT", 256)
+    monkeypatch.setattr(policy_module, "_interpreter_roots", lambda: ("/usr",))
+    monkeypatch.setattr("src.core.security.sandbox.processes.current_uid_processes", unavailable)
+
+    built = policy_for(workspace)
+
+    assert built.max_processes == 0
+    assert "baseline could not be counted" in built.process_limit_detail
+
+
 # --------------------------------------------------------------------------- #
 # The macOS profile
 # --------------------------------------------------------------------------- #

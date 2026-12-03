@@ -860,9 +860,14 @@ class Settings(BaseSettings):
             self.SESSION_MAX_ACTIVE = max(1, min(32, int(budget // per_sandbox)))
 
         if "HOST_RUNTIME_MEM_LIMIT" not in explicit:
-            # The host runtime is bounded like a container, so switching
-            # backends does not silently change how much memory code may take.
-            self.HOST_RUNTIME_MEM_LIMIT = self.SANDBOX_MEM_LIMIT
+            # RLIMIT_AS counts virtual address space, including large mappings
+            # made by numpy, BLAS and plotting libraries; it is not a resident
+            # memory limit like Docker's cgroup. Give the scientific stack room
+            # to import and render while retaining a finite per-runtime cap.
+            # Thread pools are pinned in HostSession to keep their address-space
+            # reservations from scaling with the host's core count.
+            host_runtime_limit = max(4 * 1024**3, min(8 * 1024**3, (ram or 16 * 1024**3) // 4))
+            self.HOST_RUNTIME_MEM_LIMIT = format_memory(host_runtime_limit)
 
         # `openai` used to mean "whatever GATEWAY_API_URL says". It now means
         # api.openai.com, so an install that had pointed it at its own gateway
