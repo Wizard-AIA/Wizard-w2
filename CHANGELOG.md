@@ -92,6 +92,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Switching to local-only now moves each role to a local provider that has models, and the model list shows what each role will really use instead of the previous cloud model names.
 - A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
 - A busy local model server (503) no longer makes Wizard switch to, and load, a second local model.
 - Unpinned cloud requests that hit 503/504 overload put the failing model on cooldown and fall back to the next suggested sibling (preferring `gemini-2.5-flash` on Gemini); global role pins only bind to their configured provider.

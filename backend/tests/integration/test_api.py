@@ -745,3 +745,33 @@ def test_data_mode_synchronization_with_active_session_and_config(client: TestCl
     finally:
         settings.DATA_MODE = orig_mode
         os.environ["DATA_MODE"] = orig_mode
+
+
+def test_switching_to_local_only_lands_on_a_local_provider_that_has_models(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cloud session moved to an absent LM Studio and still listed Gemini models."""
+    from src.config import settings
+    from src.core.llm.registry import ModelInfo, ModelRegistry
+
+    installed = {"ollama": ["qwen3:4b"], "gemini": ["gemini-2.5-flash"]}
+    # Patched on the class: undoing a patch on the singleton leaves a copy behind
+    # that hides every later class-level patch.
+    monkeypatch.setattr(
+        ModelRegistry,
+        "list_models",
+        lambda self, force=False, provider=None: [ModelInfo(name=n) for n in installed.get(provider, [])],
+    )
+    monkeypatch.setenv("DATA_MODE", "cloud-only")
+    monkeypatch.setattr(settings, "DATA_MODE", "cloud-only")
+    monkeypatch.setattr(settings, "API_PROVIDER", "gemini")
+    for name in ("MODEL_NAME", "WORKER_MODEL_NAME", "VISION_MODEL_NAME", "WORKER_PROVIDER", "VISION_PROVIDER"):
+        monkeypatch.setattr(settings, name, "")
+
+    chosen = client.post("/api/models", json={"manager": "gemini-2.5-flash", "manager_provider": "gemini"})
+    headers = {SESSION_HEADER: chosen.json()["session_id"]}
+    assert client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers).status_code == 200
+
+    selected = client.get("/api/models", headers=headers).json()["selected"]
+    for role in ("manager", "worker", "vision"):
+        assert (selected[f"{role}_provider"], selected[role]) == ("ollama", "qwen3:4b")

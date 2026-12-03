@@ -45,7 +45,7 @@ from src.core.infra.cache import get_cache
 from src.core.infra.queue import get_queue
 from src.core.ingest.documents import supported_document_extensions
 from src.core.ingest.loader import DatasetLoader
-from src.core.llm import llm_provider, model_registry, usage_ledger
+from src.core.llm import LLMRole, llm_provider, model_registry, usage_ledger
 from src.core.llm.downloader import ProviderNotDownloadable, model_downloader
 from src.core.llm.reasoning import looks_like_reasoning_model
 from src.core.llm.resources import LOCAL_PROVIDERS
@@ -656,15 +656,24 @@ def _data_mode_response(session: Session) -> DataModeResponse:
 
 
 def _local_provider_for_role(role: str) -> str | None:
-    """Pick a configured local provider that passes the data-mode boundary."""
-    preferred = getattr(settings, f"{role.upper()}_PROVIDER", "")
-    candidates = (preferred, settings.API_PROVIDER, *sorted(LOCAL_PROVIDERS))
-    for provider in dict.fromkeys(filter(None, candidates)):
-        if provider in LOCAL_PROVIDERS and not check_provider(
-            "local-only", provider, role, base_url=settings.provider_root_url(provider)
-        ):
-            return provider
-    return None
+    """The local provider a role moves to under local-only.
+
+    A configured one wins. Otherwise one that actually has models: picking by
+    name sent every role to an absent LM Studio while Ollama was running.
+    """
+    configured = (getattr(settings, f"{role.upper()}_PROVIDER", ""), settings.API_PROVIDER)
+    candidates = dict.fromkeys(filter(None, (*configured, "ollama", *sorted(LOCAL_PROVIDERS))))
+    allowed = [
+        provider
+        for provider in candidates
+        if provider in LOCAL_PROVIDERS
+        and not check_provider("local-only", provider, role, base_url=settings.provider_root_url(provider))
+    ]
+    if not allowed:
+        return None
+    if allowed[0] in configured:
+        return allowed[0]
+    return next((p for p in allowed if model_registry.list_models(provider=p)), allowed[0])
 
 
 def _require_local_providers(mode: str | None) -> None:
@@ -881,25 +890,34 @@ async def list_models(
     resolved = settings.resolve_provider(provider)
     models = await asyncio.to_thread(model_registry.list_models, refresh, resolved)
     suggested = await asyncio.to_thread(model_registry.suggest, resolved)
+    # Each role is described by its own backend, not by the one being listed:
+    # after a switch to local-only the picker showed cloud model names.
+    providers = {
+        role.value: settings.resolve_provider(
+            session.models.provider_for(role.value) or getattr(settings, f"{role.value.upper()}_PROVIDER", "") or None
+        )
+        for role in (LLMRole.MANAGER, LLMRole.WORKER, LLMRole.VISION)
+    }
+    chosen = {
+        role: session.models.model_for(role)
+        or await asyncio.to_thread(llm_provider.default_model_for, LLMRole(role), role_provider)
+        for role, role_provider in providers.items()
+    }
 
     return ModelListResponse(
         provider=resolved,
         models=[ModelInfoResponse(**model.to_dict()) for model in models],
         suggested=suggested,
         selected={
-            # Falls back to what discovery resolved, not to the configured
-            # default -- that is empty now, and reporting "" as the selected
-            # model would leave the picker showing nothing while the run used
-            # something real.
-            "manager": session.models.manager or settings.MODEL_NAME or suggested.get("manager"),
-            "worker": session.models.worker or settings.WORKER_MODEL_NAME or suggested.get("worker"),
-            "vision": session.models.vision or settings.VISION_MODEL_NAME or suggested.get("vision"),
+            # What a turn would actually use; reporting "" would leave the
+            # picker showing nothing while the run used something real.
+            **chosen,
             "temperature": session.models.temperature
             if session.models.temperature is not None
             else settings.TEMPERATURE,
-            "manager_provider": session.models.manager_provider or settings.API_PROVIDER,
-            "worker_provider": session.models.worker_provider or settings.API_PROVIDER,
-            "vision_provider": session.models.vision_provider or settings.API_PROVIDER,
+            "manager_provider": providers["manager"],
+            "worker_provider": providers["worker"],
+            "vision_provider": providers["vision"],
         },
         providers=[ProviderInfo(**entry) for entry in model_registry.available_providers(session.data_mode)],
         error=model_registry.error_for(resolved) if not models else None,
