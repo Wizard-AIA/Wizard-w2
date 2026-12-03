@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -332,19 +333,20 @@ def test_mcp_subprocess_keeps_stdout_exclusively_jsonrpc(tmp_path: Path) -> None
     req_bytes = (
         json.dumps(_rpc("initialize", req_id=1)) + "\n" + json.dumps(_rpc("tools/list", req_id=2)) + "\n"
     ).encode("utf-8")
+    env = os.environ.copy()
+    env["DATA_DIR"] = str(tmp_path)
+    env["LOG_DIR"] = str(tmp_path / "logs")
+    env["WORKSPACE_DIR"] = str(tmp_path / "workspace")
+    env["PYTHONPATH"] = str(backend_root)
     proc = subprocess.run(
         [sys.executable, "-m", "src.core.mcp.stdio_server"],
         input=req_bytes,
         capture_output=True,
         cwd=str(backend_root),
-        env={
-            "PATH": str(Path(sys.executable).parent),
-            "WIZARD_DATA_DIR": str(tmp_path),
-            "PYTHONPATH": str(backend_root),
-        },
+        env=env,
         timeout=30,
-        check=True,
     )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
     stdout_lines = [line for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
     assert len(stdout_lines) == 2
     parsed = [json.loads(line) for line in stdout_lines]
