@@ -93,6 +93,9 @@ def _raise_missing_driver(exc: ModuleNotFoundError) -> None:
     raise DriverMissing("relational", module, distribution) from exc
 
 
+_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema"})
+
+
 def missing_dbapi_hint(spec: ConnectionSpec) -> str | None:
     """Returns a remedy for the configured relational DBAPI, without importing it."""
     driver = str(spec.options.get("driver") or "").strip()
@@ -208,6 +211,9 @@ class RelationalConnector:
             # Views as well as tables: a warehouse usually presents its useful
             # shapes as views, and listing only tables would hide them.
             for schema in inspector.get_schema_names() or [None]:
+                # The server's own catalogue would bury the user's tables.
+                if schema and schema.lower() in _SYSTEM_SCHEMAS:
+                    continue
                 names = list(inspector.get_table_names(schema=schema))
                 names += list(inspector.get_view_names(schema=schema))
                 for name in names:

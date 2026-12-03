@@ -23,6 +23,7 @@ and its worker on another must not have one list evict the other.
 from __future__ import annotations
 
 import errno
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -32,6 +33,10 @@ from src.core.credentials import credential_store
 from src.core.data_mode import allowed_providers, normalize
 from src.providers import PROVIDER_TABLE, describe
 from src.utils.logging import logger
+
+
+#: A chat template that opens `<think>` whatever the request asked for.
+_FORCED_THINK = re.compile(r"<\|im_start\|>assistant\s*<think>\s*\{\{-?\s*end\s*-?\}\}")
 
 
 CACHE_TTL_SECONDS = 30
@@ -207,6 +212,7 @@ class ModelRegistry:
         self._cache: dict[str, list[ModelInfo]] = {}
         self._cached_at: dict[str, float] = {}
         self._errors: dict[str, str | None] = {}
+        self._forced_think: dict[tuple[str, str], bool] = {}
 
     @property
     def last_error(self) -> str | None:
@@ -489,6 +495,31 @@ class ModelRegistry:
         if not quiet:
             logger.warning("Model discovery failed", provider=provider, url=url, error=self._errors[provider])
         return None
+
+    def forces_thinking(self, model: str, base_url: str) -> bool:
+        """Whether this Ollama model thinks even when told not to.
+
+        The `qwen3:4b` template always opens `<think>`: with thinking switched
+        off, the server returns the whole chain of thought as the answer.
+        """
+        import json
+        import urllib.request
+
+        key = (base_url.rstrip("/"), model)
+        if key not in self._forced_think:
+            request = urllib.request.Request(  # noqa: S310 - the configured Ollama root
+                f"{key[0]}/api/show",
+                data=json.dumps({"model": model}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310
+                    template = json.loads(response.read().decode("utf-8")).get("template") or ""
+            except Exception as exc:
+                logger.debug("Could not read the model template", model=model, error=str(exc))
+                return False
+            self._forced_think[key] = bool(_FORCED_THINK.search(template))
+        return self._forced_think[key]
 
     # ------------------------------------------------------------------ #
     def suggest(self, provider: str | None = None) -> dict[str, str | None]:

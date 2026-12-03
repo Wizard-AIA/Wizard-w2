@@ -100,6 +100,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 - A turn whose last code step failed could finish with no warning.
 - `wizard init --database-driver postgres` installed psycopg without
   SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
+- `qwen3:4b` printed its whole chain of thought as the answer: its template
+  ignores "do not think". Models like that now keep the thought separate and get
+  room for it.
+- Browsing a PostgreSQL connection listed `information_schema` tables ahead of
+  the user's own; server catalogues are no longer listed.
 - `/api/workflows/sql` answered a missing driver or a failed query on a
   connection with a bare 500; it now says what is wrong (501 or 400).
 - The sidebar's "Data" link was a 404: an unrelated commit had removed the

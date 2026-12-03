@@ -596,6 +596,46 @@ def test_a_per_call_output_budget_reaches_the_client(monkeypatch) -> None:
     assert captured["reasoning"] is False
 
 
+#: The tail of the template `ollama show qwen3:4b` prints, and of qwen3:1.7b's.
+_QWEN_4B = '{{- if and (ne .Role "assistant") $last }}<|im_start|>assistant\n<think>\n{{ end }}'
+_QWEN_17B = (
+    "<|im_start|>assistant\n{{ if and $.IsThinkSet (not $.Think) -}}\n<think>\n\n</think>\n\n{{ end -}}\n{{ end }}"
+)
+
+
+@pytest.mark.parametrize(("template", "reasoning", "budget"), [(_QWEN_4B, True, 2560), (_QWEN_17B, False, 512)])
+def test_a_model_that_cannot_stop_thinking_keeps_it_out_of_the_answer(
+    monkeypatch, template: str, reasoning: bool, budget: int
+) -> None:
+    """qwen3:4b ignored think=false and printed its chain of thought as the answer."""
+    import io
+    import json
+    import urllib.request
+
+    from src.core.llm.registry import model_registry
+
+    captured: dict = {}
+
+    class _FakeChatOllama:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    import langchain_ollama
+
+    monkeypatch.setattr(langchain_ollama, "ChatOllama", _FakeChatOllama)
+    monkeypatch.setattr(model_registry, "_forced_think", {})
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(json.dumps({"template": template}).encode())
+    )
+
+    provider = LLMProvider()
+    spec = provider.resolve(LLMRole.MANAGER, model="qwen3:4b", provider="ollama", max_tokens=512)
+    provider._build_client(spec)
+
+    assert captured["reasoning"] is reasoning
+    assert captured["num_predict"] == budget
+
+
 def test_openai_compatible_clients_retry_once(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict = {}
 

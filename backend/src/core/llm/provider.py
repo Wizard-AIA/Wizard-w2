@@ -90,6 +90,8 @@ class ModelSpec:
 #: One retry rides out a per-minute rate limit or a blip. The client default
 #: turned a provider outage into a minute and a half of silence.
 _CLOUD_RETRIES = 1
+#: Extra output tokens for a model whose thinking cannot be switched off.
+_THINKING_HEADROOM = 2048
 
 
 class LLMUnavailableError(RuntimeError):
@@ -545,14 +547,25 @@ class LLMProvider:
                         num_ctx=spec.num_ctx,
                     )
                 )
+                from src.core.llm.registry import model_registry
+
+                base_url = spec.base_url or settings.OLLAMA_BASE_URL
+                values = dict(generation.values)
+                # A small thinking model spends its whole allowance and context
+                # on hidden reasoning and never answers, so it is told not to.
+                # Larger ones keep their default.
+                thinking: dict[str, bool] = {"reasoning": False} if is_small_model(spec.model) else {}
+                if model_registry.forces_thinking(spec.model, base_url):
+                    # It thinks regardless, so have the server keep the thought
+                    # apart from the answer, and leave room for both.
+                    thinking = {"reasoning": True}
+                    if values.get("num_predict"):
+                        values["num_predict"] = min(values["num_predict"] + _THINKING_HEADROOM, settings.MAX_TOKENS)
                 return ChatOllama(
                     model=spec.model,
-                    base_url=spec.base_url or settings.OLLAMA_BASE_URL,
-                    **generation.values,
-                    # A small thinking model spends its whole allowance and
-                    # context on hidden reasoning and never answers. Larger
-                    # ones keep their default.
-                    **({"reasoning": False} if is_small_model(spec.model) else {}),
+                    base_url=base_url,
+                    **values,
+                    **thinking,
                     num_thread=settings.LLM_NUM_THREAD,
                     repeat_penalty=1.1,
                     # The manager and worker alternate every iteration, so an
