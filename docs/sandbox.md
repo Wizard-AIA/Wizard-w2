@@ -20,6 +20,9 @@
 - If the Docker daemon is unavailable, or its container cannot start,
   `EXECUTION_BACKEND=docker` refuses to run code and says why. Wizard never moves
   the work to the host on its own: change the backend yourself if you want that.
+- Likewise `host`: if the subprocess cannot start, nothing runs. Wizard never
+  runs generated code inside its own process unless you set
+  `EXECUTION_BACKEND=inprocess`.
 - The image tag carries the tier (`settings.sandbox_image`), so switching
   `SANDBOX_TIER` builds a new image instead of reusing one with different
   libraries.
@@ -144,7 +147,9 @@ re-ACLing the user's Python installation.
 
 Matplotlib, fontconfig and pip cache under the user's home, which no writable
 root covers — so `policy.cache_environment()` redirects `MPLCONFIGDIR`,
-`XDG_CACHE_HOME`, `TMPDIR` and friends into the workspace.
+`XDG_CACHE_HOME`, `TMPDIR` and friends into the workspace. Model code can write
+there, so the backend never does: it stages matplotlib's font list in the
+runtime's private folder and the confined child copies it into its cache.
 
 A `workspace_write` grant from the permission profile widens the **sandbox**
 as well as the guard. A Landlock ruleset cannot be widened after

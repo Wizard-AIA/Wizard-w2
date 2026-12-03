@@ -33,7 +33,8 @@ validator.
 
 Docker is opt-in: reached only when named. Naming it on a machine with no
 reachable daemon refuses to run code and says why; it is never swapped for `host`
-or `inprocess`.
+or `inprocess`. The same holds for `host`: if its subprocess cannot start, the
+code is refused with the reason. `inprocess` runs only when you name it.
 
 `ExecutionResult.isolation` (`container` / `os-sandbox` / `process` / `none`)
 is what the UI keys on; `sandboxed` is derived from it.

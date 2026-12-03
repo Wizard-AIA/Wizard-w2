@@ -160,8 +160,22 @@ class CodeExecutor:
         session table off the workspace at startup, so passing them again would
         pay a full serialisation per call for something already there.
         """
-        verdict, prepared = self.guard(code, allowed_roots)
         backend = runtime_backend.active_backend()
+        try:
+            verdict, prepared = self.guard(code, allowed_roots)
+        except OSError as exc:
+            reason = f"Code was not run: the session workspace cannot be used ({exc})."
+            logger.error("Session workspace unusable", session=self.session_id, error=str(exc))
+            return ExecutionResult(
+                output=f"Execution blocked: {reason}",
+                code=code,
+                ok=False,
+                blocked=True,
+                blocked_reason=reason,
+                sandboxed=False,
+                backend=backend,
+                isolation="none",
+            )
 
         if not verdict.ok:
             if verdict.syntax_error:

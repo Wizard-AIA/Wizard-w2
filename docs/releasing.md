@@ -31,7 +31,11 @@ non-ASCII digits are all refused everywhere.
 
 1. `python scripts/release.py set-version X.Y.Z`
 2. Add a `## [vX.Y.Z]` section to `CHANGELOG.md` (rename `[Unreleased]`).
-3. Merge, then `git tag vX.Y.Z && git push origin vX.Y.Z` from the merged commit.
+3. Merge, wait for CI, then run `python scripts/release_preflight.py`. It checks
+   versions, the changelog, the tree, CI, and that the Homebrew and website sync
+   workflows are switched on (GitHub disables them after 60 quiet days). Check by
+   hand that the two push tokens have not expired. Then
+   `git tag vX.Y.Z && git push origin vX.Y.Z` from that commit.
 4. The workflow verifies, builds, smoke-tests five platforms, e2e-tests three,
    stages a **draft** release, renders Homebrew/Scoop/website metadata from the
    draft's `SHA256SUMS`, installs the draft on five platforms, then makes it

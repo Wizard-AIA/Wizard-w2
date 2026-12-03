@@ -1,18 +1,19 @@
 """Chooses which execution backend serves a session, and reports what it can do.
 
-Two supported backends and one last resort:
+Two supported backends and one for tests:
 
 ===========  ====================================================================
 host         A subprocess per session. The default: no image, no daemon to
              install, and still a separate process.
 docker       A container per session. Opt-in; needs a daemon and an image.
-inprocess    Guarded ``exec`` in the API process. No isolation; CI and locked-down
-             environments only.
+inprocess    Guarded ``exec`` in the API process. No isolation; only when
+             ``EXECUTION_BACKEND=inprocess`` names it.
 ===========  ====================================================================
 
 Docker is reached only when ``EXECUTION_BACKEND=docker`` names it. Asking for a
-container and not having one refuses to run code and says why: where code runs is
-the user's choice, so Wizard never moves it to the host on its own.
+container or a subprocess and not getting one refuses to run code and says why:
+where code runs is the user's choice, so Wizard never moves it on its own -- not
+from Docker to the host, and not from the host into its own process.
 
 The choice is made per call rather than cached, because Docker can appear or
 disappear while the app is running and the answer to "where does code run" has
@@ -92,12 +93,11 @@ def _refusal(reason: str) -> str:
 
 
 def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
-    """The live runtime for a session, or ``None`` when there is no daemon.
+    """The live runtime for a session, or ``None``.
 
-    A ``None`` here is not an error: it means execution falls through to the
-    in-process interpreter, which :class:`~src.core.execution.CodeExecutor`
-    handles. A chosen Docker backend never returns that ``None`` when asked to
-    create: it raises.
+    ``None`` means the in-process backend was chosen, or ``create=False`` found
+    nothing running. Asked to create, ``host`` and ``docker`` never return it:
+    they raise with the reason, and no code runs.
     """
     backend = active_backend()
 
@@ -118,17 +118,17 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
         runtime = host_runtime_pool.get(session_id, create=create)
         if runtime is not None or not create:
             return runtime
-        # Spawning failed -- a locked-down host, no interpreter on PATH. The
-        # in-process interpreter still works, so the session degrades instead
-        # of failing outright.
+        # Never the in-process interpreter instead: that runs model code with no
+        # boundary at all, inside the process that holds the keys.
         from src.core.tools.daemon import DaemonUnavailableError
-        from src.utils.logging import logger
 
+        reason = host_runtime_pool.start_errors.get(session_id) or "the runtime failed to start"
         if settings.HOST_SANDBOX == "require":
-            reason = host_runtime_pool.start_errors.get(session_id, "the runtime failed to start")
             raise DaemonUnavailableError(f"Code was not run (HOST_SANDBOX=require): {reason}")
-        logger.warning("Host runtime unavailable; falling back to in-process execution", session=session_id)
-        return None
+        raise DaemonUnavailableError(
+            f"Code was not run: the code sandbox could not start ({reason.rstrip('.')}). "
+            "Fix that and try again, or change the execution backend yourself."
+        )
 
     return None
 

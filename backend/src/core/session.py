@@ -959,6 +959,11 @@ class Session:
         static_isolation = isolation_for(backend)
         if backend == "docker" and (problem := runtime_backend.docker_problem()):
             return {"sandboxed": False, "detail": f"{problem}, so code will not run"}
+        if backend == "host":
+            from src.core.tools.host_runtime import host_runtime_pool
+
+            if error := host_runtime_pool.start_errors.get(self.id):
+                return {"sandboxed": False, "detail": f"the code sandbox could not start ({error})"}
         if backend != "host" or not settings.HOST_SANDBOX or settings.HOST_SANDBOX == "off":
             return {"sandboxed": static_isolation in ("container", "os-sandbox"), "detail": "unreported"}
 

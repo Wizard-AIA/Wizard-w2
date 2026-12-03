@@ -12,8 +12,9 @@
 data stays local" was a property of how somebody happened to configure their
 `.env`.
 
-`local-only` / `cloud-only` / `hybrid`, session-wide, seeded from
-`settings.data_mode`.
+`local-only` / `cloud-only` / `hybrid`, one setting for the whole server: seeded
+from `settings.data_mode`, and a switch is saved to `DATA_MODE` and applied to
+every live session.
 
 **Enforcement lives in `LLMProvider.resolve`** — the one function all nine LLM
 call sites already pass through. A violation raises `DataModeViolation`.
@@ -25,7 +26,9 @@ call sites already pass through. A violation raises `DataModeViolation`.
 - **Tools**: `web_search` is *unavailable* under `local-only`. `SEARCH:`
   directive is dropped with a warning. `disabled_tools()` feeds the UI.
 
-Switching mode **clears any role assignment the new mode forbids**.
+Switching mode **never moves a role** to another provider or model. Roles the new
+mode forbids are reported (`blocked_roles`) and their calls refused until the user
+picks a model; `local-only` with no local provider at all is refused.
 
 Embeddings are a role like any other — but a forbidden encoder **degrades to
 the hashing fallback** instead of raising.

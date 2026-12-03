@@ -35,6 +35,10 @@ def confinement(backend: str) -> Confinement:
         return Confinement(True, "docker", "a per-session Docker container")
     if backend != "host":
         return Confinement(False, "unconfined", "code runs inside the API process")
+    from src.core.tools.host_runtime import host_runtime_pool
+
+    if error := host_runtime_pool.last_start_error:
+        return Confinement(False, "refused", f"the last code sandbox could not start ({error}), so code did not run")
     if settings.HOST_SANDBOX == "off":
         return Confinement(False, "unconfined", "a plain host subprocess (HOST_SANDBOX=off)")
 

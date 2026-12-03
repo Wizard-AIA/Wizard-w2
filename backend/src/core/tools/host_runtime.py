@@ -99,37 +99,23 @@ def _limit_native_thread_pools(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def _seed_plot_cache(cache_dir: str) -> None:
-    """Copies the backend's matplotlib font list into a runtime's private cache.
+def _stage_plot_cache(directory: Path) -> None:
+    """Puts the backend's matplotlib font list beside the runtime's script.
 
     Each session has its own cache directory, so the first ``import
     matplotlib.pyplot`` of every session rebuilt the list: about ten seconds on
-    macOS, added to the first question of every chat.
-
-    Model code can write inside ``cache_dir`` and this process is not confined,
-    so a link planted there is never followed.
+    macOS, added to the first question of every chat. ``directory`` is private to
+    this process; the child copies from it into its own cache. This process must
+    not write that cache itself: model code can, and could redirect the write.
     """
-    if not cache_dir:
-        return
-    target = Path(cache_dir)
     try:
         import matplotlib
         import matplotlib.font_manager  # noqa: F401 - builds this install's list on first use
 
-        if target.is_symlink():
-            return
-        target.mkdir(parents=True, exist_ok=True)
-        # O_EXCL refuses anything already at the path, a dangling link included.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         for source in Path(matplotlib.get_cachedir()).glob("fontlist-*.json"):
-            try:
-                descriptor = os.open(target / source.name, flags, 0o600)
-            except FileExistsError:
-                continue
-            with os.fdopen(descriptor, "wb") as out:
-                out.write(source.read_bytes())
+            shutil.copyfile(source, directory / source.name)
     except Exception as exc:  # only a speed-up: without it the child builds its own
-        logger.debug("Could not seed the runtime's plot cache", error=str(exc))
+        logger.debug("Could not stage the runtime's plot cache", error=str(exc))
 
 
 def _write_runtime_artifact(path: Path, content: str) -> None:
@@ -197,6 +183,7 @@ class HostSession(DaemonClient):
         if self._artifact_dir.is_symlink() or not self._artifact_dir.is_dir():
             raise RuntimeError("Host runtime artifact directory must be a real directory.")
         self._script_path = self._artifact_dir / ".runtime_daemon.py"
+        _stage_plot_cache(self._artifact_dir)
         _write_runtime_artifact(
             self._script_path,
             render_daemon(
@@ -210,6 +197,7 @@ class HostSession(DaemonClient):
                 bind_host="127.0.0.1",
                 mem_bytes=settings.host_runtime_mem_bytes,
                 auth_token=self._auth_token,
+                font_lists=str(self._artifact_dir),
             ),
         )
 
@@ -252,7 +240,6 @@ class HostSession(DaemonClient):
         # writable root covers -- so an unredirected child fails on `import
         # matplotlib`, before any generated code exists.
         env.update(plan.env)
-        _seed_plot_cache(env.get("MPLCONFIGDIR", ""))
 
         creation_flags = 0
         preexec = None
@@ -438,6 +425,8 @@ class HostRuntimePool:
     def __init__(self):
         #: Why each session's last start failed, for the refusal the user reads.
         self.start_errors: dict[str, str] = {}
+        #: Set while the latest start failed, for the status surfaces.
+        self.last_start_error: str | None = None
         self._sessions: dict[str, HostSession] = {}
         self._lock = threading.Lock()
         atexit.register(self.shutdown)
@@ -499,21 +488,26 @@ class HostRuntimePool:
             existing = self._sessions.get(session_id)
             if existing is not None and existing.is_running:
                 return existing
-            session = HostSession(session_id, self.workspace_for(session_id), self._consented_roots(session_id))
+            session = None
             try:
+                session = HostSession(session_id, self.workspace_for(session_id), self._consented_roots(session_id))
                 session.start()
             except Exception as exc:
                 logger.error("Failed to start host runtime", session=session_id, error=str(exc))
                 self.start_errors[session_id] = str(exc)
-                session.stop()
+                self.last_start_error = str(exc)
+                if session is not None:
+                    session.stop()
                 return None
             self.start_errors.pop(session_id, None)
+            self.last_start_error = None
             self._sessions[session_id] = session
             return session
 
     def release(self, session_id: str):
         with self._lock:
             session = self._sessions.pop(session_id, None)
+            self.start_errors.pop(session_id, None)
         if session is not None:
             session.stop()
 

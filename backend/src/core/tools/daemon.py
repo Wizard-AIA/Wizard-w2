@@ -89,6 +89,28 @@ MAX_FRAME_BYTES = 32 * 1024 * 1024
 PROBE_MODULES = %(probe_modules)s
 DISTRIBUTIONS = %(distributions)s
 LIBS_DIR = os.path.join(WORKSPACE, %(libs_dirname)r)
+FONT_LISTS = %(font_lists)r
+
+
+def seed_plot_cache():
+    """Starts matplotlib from the backend's font list instead of scanning every font.
+
+    Done here, in the confined process: model code can write the cache folder, so
+    the backend never writes into it.
+    """
+    target = os.environ.get("MPLCONFIGDIR")
+    if not FONT_LISTS or not target:
+        return
+    try:
+        import shutil
+
+        os.makedirs(target, exist_ok=True)
+        for name in os.listdir(FONT_LISTS):
+            destination = os.path.join(target, name)
+            if name.startswith("fontlist-") and not os.path.lexists(destination):
+                shutil.copyfile(os.path.join(FONT_LISTS, name), destination)
+    except OSError:
+        pass  # only a speed-up: matplotlib builds its own list
 
 
 def apply_memory_limit():
@@ -267,6 +289,7 @@ def run_server(port=%(port)d):
         sys.path.insert(0, LIBS_DIR)
 
     apply_memory_limit()
+    seed_plot_cache()
 
     import matplotlib
 
@@ -451,6 +474,7 @@ def render_daemon(
     bind_host: str = "0.0.0.0",
     mem_bytes: int = 0,
     auth_token: str = "",
+    font_lists: str = "",
 ) -> str:
     """Renders the daemon source for one runtime.
 
@@ -485,6 +509,7 @@ def render_daemon(
         "probe_modules": json.dumps(list(PROBE_MODULES)),
         "distributions": json.dumps(DISTRIBUTION_NAMES),
         "libs_dirname": LIBS_DIRNAME,
+        "font_lists": str(font_lists),
     }
 
 

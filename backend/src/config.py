@@ -1056,8 +1056,7 @@ class Settings(BaseSettings):
 
     @property
     def host_backend_allowed(self) -> bool:
-        # Also true under `docker`, which degrades to a host subprocess when no
-        # daemon is reachable. Only `inprocess` forbids spawning outright.
+        # Only `inprocess` forbids spawning outright.
         return self.EXECUTION_BACKEND != "inprocess"
 
     @property

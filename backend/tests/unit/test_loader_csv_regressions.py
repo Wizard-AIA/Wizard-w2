@@ -17,7 +17,8 @@ def test_load_warns_when_ragged_csv_records_are_skipped(tmp_path: Path) -> None:
 
 def test_csv_sampling_counts_records_not_physical_lines(tmp_path: Path) -> None:
     path = tmp_path / "multiline.csv"
-    path.write_text('a,b\n1,"first line\nsecond line"\n\n2,plain\n\n3,last\n', encoding="utf-8")
+    # Bytes, not text: Windows text mode would write CRLF, which the loader rightly keeps.
+    path.write_bytes(b'a,b\n1,"first line\nsecond line"\n\n2,plain\n\n3,last\n')
 
     result = DatasetLoader.load(path, max_rows=3)
 

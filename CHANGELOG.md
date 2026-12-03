@@ -36,6 +36,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Security
 
+- **A code sandbox that failed to start ran the model's code inside Wizard
+  itself**, with no boundary, unless `HOST_SANDBOX=require`. It is now refused
+  with the reason, whatever that setting.
 - The WebSocket chat can now authenticate when `API_KEY` is set: the browser sends
   the key as a subprotocol token, never in the URL.
 - A cloud planner was sent the previous turn's code unfiltered under `schema_only`.
