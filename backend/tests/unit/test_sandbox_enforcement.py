@@ -394,4 +394,5 @@ def test_outside_probe_uses_a_unique_marker_and_renders_that_exact_path(tmp_path
 
     assert first.parent == Path.home()
     assert first != second
-    assert str(first) in _render_probe(policy, tmp_path, 5000, first)
+    # By name: the script escapes the backslashes of a Windows path.
+    assert first.name in _render_probe(policy, tmp_path, 5000, first)
