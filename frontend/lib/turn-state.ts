@@ -621,7 +621,7 @@ export function reduceTurnState(state: TurnState, event: ServerEvent): TurnState
       const finalText = String(event.response ?? "")
       nextMessage = {
         ...nextMessage,
-        content: nextMessage.content || finalText,
+        content: finalText || nextMessage.content,
         code: (event.code as string) || nextMessage.code,
         downloads: (event.downloads as string[]) ?? [],
         warnings: Array.from(

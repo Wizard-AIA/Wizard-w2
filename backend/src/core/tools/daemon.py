@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import socket
 import struct
+import time
 from collections.abc import Callable
 
 from src.core.tools.packages import DISTRIBUTION_NAMES, LIBS_DIRNAME
@@ -528,17 +529,24 @@ class DaemonClient:
         """Tears the runtime down. Overridden per backend."""
 
     # ------------------------------------------------------------------ #
-    def _request(self, payload: dict, on_stdout: Callable[[str], None] | None = None) -> dict:
+    def _request(
+        self,
+        payload: dict,
+        on_stdout: Callable[[str], None] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict:
         """Sends one request and drains the reply, forwarding stdout frames."""
         from src.config import settings
 
         if not self.is_running:
             raise DaemonUnavailableError("Execution runtime is not running.")
 
-        timeout = settings.SANDBOX_EXEC_TIMEOUT
+        timeout = settings.SANDBOX_EXEC_TIMEOUT if timeout is None else max(0.05, float(timeout))
+        deadline = time.monotonic() + timeout
         host, port = self.endpoint()
         sock = socket.create_connection((host, port), timeout=timeout)
-        sock.settimeout(timeout)
+        sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
             outbound = dict(payload)
             auth_token = getattr(self, "_auth_token", "")
@@ -553,11 +561,11 @@ class DaemonClient:
             MAX_STDOUT_LEN = 50000
 
             while True:
-                header = self._recv_exactly(sock, 4)
+                header = self._recv_exactly(sock, 4, deadline=deadline)
                 if header is None:
                     raise DaemonUnavailableError("Runtime closed the connection unexpectedly.")
                 length = struct.unpack(">I", header)[0]
-                body = self._recv_exactly(sock, length)
+                body = self._recv_exactly(sock, length, deadline=deadline)
                 if body is None:
                     raise DaemonUnavailableError("Truncated response from the runtime.")
 
@@ -585,9 +593,14 @@ class DaemonClient:
             sock.close()
 
     @staticmethod
-    def _recv_exactly(sock: socket.socket, count: int) -> bytearray | None:
+    def _recv_exactly(sock: socket.socket, count: int, *, deadline: float | None = None) -> bytearray | None:
         data = bytearray()
         while len(data) < count:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Runtime request exceeded its deadline.")
+                sock.settimeout(max(0.001, remaining))
             packet = sock.recv(count - len(data))
             if not packet:
                 return None

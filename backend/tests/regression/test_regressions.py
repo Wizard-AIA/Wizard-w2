@@ -895,3 +895,67 @@ def test_a_sandbox_is_not_ready_until_the_daemon_answers(monkeypatch) -> None:
 
     assert session._wait_ready(timeout=5) is True
     assert asked == ["ping", "ping", "ping"]
+
+
+def test_unready_sandbox_tears_down_container_and_bounds_ping_timeout(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    import docker.errors
+
+    from src.core.tools.daemon import DaemonUnavailableError
+    from src.core.tools.sandbox import SandboxPool
+
+    stopped: list[str] = []
+
+    class FakeContainers:
+        def get(self, name):
+            raise docker.errors.NotFound("not found")
+
+        def run(self, *args, **kwargs):
+            return SimpleNamespace(
+                exec_run=lambda *_a, **_k: None,
+                put_archive=lambda *_a, **_k: True,
+                remove=lambda **_k: stopped.append("removed"),
+                stop=lambda **_k: stopped.append("stopped"),
+            )
+
+    class FakeClient:
+        containers = FakeContainers()
+        images = SimpleNamespace(get=lambda _name: True)
+
+    pool = SandboxPool()
+    pool._client = FakeClient()
+    pool._client_checked = True
+    monkeypatch.setattr(pool, "workspace_for", lambda sid: tmp_path)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(SandboxSession, "_wait_ready", lambda self, timeout=15.0: False)
+        scoped.setattr(SandboxSession, "stop", lambda self: stopped.append("session_stop"))
+        assert pool.get("unready-session") is None
+        assert stopped == ["session_stop", "session_stop"]
+        with pytest.raises(DaemonUnavailableError):
+            SandboxSession(FakeClient(), "direct-s", tmp_path).start()
+
+    session = SandboxSession.__new__(SandboxSession)
+    session.session_id = "s"
+    seen_timeouts: list[float] = []
+
+    def timed_request(payload, on_stdout=None, *, timeout=None):
+        seen_timeouts.append(timeout)
+        return {"pong": True}
+
+    monkeypatch.setattr(session, "_request", timed_request)
+    assert session._wait_ready(timeout=0.5) is True
+    assert seen_timeouts and 0 < seen_timeouts[0] <= 0.5
+
+    # Under HOST_SANDBOX=require, an unready/failed Docker sandbox must block instead of falling back in-process.
+    from src.config import settings
+    from src.core.tools import runtime as rt_mod, sandbox as sb_mod
+
+    monkeypatch.setattr(sb_mod, "sandbox_pool", pool)
+    monkeypatch.setattr(rt_mod, "active_backend", lambda: "docker")
+    monkeypatch.setattr(settings, "HOST_SANDBOX", "require")
+    with monkeypatch.context() as scoped2:
+        scoped2.setattr(SandboxSession, "_wait_ready", lambda self, timeout=15.0: False)
+        scoped2.setattr(SandboxSession, "stop", lambda self: None)
+        with pytest.raises(DaemonUnavailableError, match="HOST_SANDBOX=require"):
+            rt_mod.get_runtime("blocked-docker-session")

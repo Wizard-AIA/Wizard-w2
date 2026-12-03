@@ -522,17 +522,40 @@ class ModelRegistry:
         return self._forced_think[key]
 
     # ------------------------------------------------------------------ #
-    def suggest(self, provider: str | None = None) -> dict[str, str | None]:
+    def suggest(self, provider: str | None = None, *, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, str | None]:
         """Picks a reasonable default per role from what is installed."""
         name = settings.resolve_provider(provider)
         models = self.list_models(provider=name)
-        names = [m.name for m in models]
+        names = [m.name for m in models if m.name not in exclude]
+        if not names:
+            names = [m.name for m in models]
 
         preferred_defaults: dict[str, dict[str, list[str]]] = {
             "gemini": {
-                "manager": ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-2.5-flash", "gemini-flash-latest"],
-                "worker": ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-2.5-flash", "gemini-flash-latest"],
-                "vision": ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-2.5-flash", "gemini-flash-latest"],
+                "manager": [
+                    "gemini-2.5-flash",
+                    "gemini-3.1-flash-lite-preview",
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash",
+                    "gemini-3.7-flash",
+                    "gemini-flash-latest",
+                ],
+                "worker": [
+                    "gemini-2.5-flash",
+                    "gemini-3.1-flash-lite-preview",
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash",
+                    "gemini-3.7-flash",
+                    "gemini-flash-latest",
+                ],
+                "vision": [
+                    "gemini-2.5-flash",
+                    "gemini-3.1-flash-lite-preview",
+                    "gemini-3-flash-preview",
+                    "gemini-3.5-flash",
+                    "gemini-3.7-flash",
+                    "gemini-flash-latest",
+                ],
             },
             "openai": {
                 "manager": ["gpt-4o-mini", "gpt-4o"],
@@ -548,7 +571,7 @@ class ModelRegistry:
 
         def first_with(capability: str) -> str | None:
             for model in models:
-                if capability in model.capabilities:
+                if model.name in names and capability in model.capabilities:
                     return model.name
             return None
 
@@ -560,12 +583,15 @@ class ModelRegistry:
                     return pref
             return first_with(capability) or (names[0] if names else None)
 
+        default_provider = settings.resolve_provider(None)
+        worker_pin_provider = settings.resolve_provider(settings.WORKER_PROVIDER or None)
+        vision_pin_provider = settings.resolve_provider(settings.VISION_PROVIDER or None)
         return {
-            "manager": pick(settings.MODEL_NAME, "manager", "reasoning"),
-            "worker": pick(settings.WORKER_MODEL_NAME, "worker", "code"),
+            "manager": pick(settings.MODEL_NAME if name == default_provider else "", "manager", "reasoning"),
+            "worker": pick(settings.WORKER_MODEL_NAME if name == worker_pin_provider else "", "worker", "code"),
             "vision": (
                 settings.VISION_MODEL_NAME
-                if settings.VISION_MODEL_NAME and settings.VISION_MODEL_NAME in names
+                if settings.VISION_MODEL_NAME and name == vision_pin_provider and settings.VISION_MODEL_NAME in names
                 else pick("", "vision", "vision")
             ),
         }

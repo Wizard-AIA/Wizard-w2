@@ -92,6 +92,8 @@ class ModelSpec:
 _CLOUD_RETRIES = 1
 #: Extra output tokens for a model whose thinking cannot be switched off.
 _THINKING_HEADROOM = 2048
+#: Seconds to skip an unpinned model that just answered 503/504 before trying it again.
+_OVERLOAD_COOLDOWN_SECONDS = 120.0
 
 
 class LLMUnavailableError(RuntimeError):
@@ -116,9 +118,11 @@ def clean_llm_error_message(err: Exception | str, provider: str = "", model: str
     raw = str(err).strip()
     if _GATEWAY_STATUS.search(raw):
         label = provider or "The model provider"
+        # An auto-picked model can stay overloaded while its sibling answers.
+        other = "'gemini-2.5-flash'" if label == "gemini" and model != "gemini-2.5-flash" else "another model"
         return (
             f"{label} is temporarily unavailable while handling '{model or 'the selected model'}'. "
-            "The request was not retried further; try again shortly."
+            f"The request was not retried further; try again shortly, or pick {other} in Settings / Models."
         )
     # 429 / Quota / Rate Limit
     if "429" in raw or "quota" in raw.lower() or "resource_exhausted" in raw.lower() or "rate limit" in raw.lower():
@@ -178,6 +182,7 @@ class LLMProvider:
     def __init__(self):
         self._clients: dict[tuple, Any] = {}
         self._plans: dict[tuple, ResidentPlan] = {}
+        self._overloaded_until: dict[tuple[str, str], float] = {}
         self._lock = threading.Lock()
         self._warming = False
         self._warmed = False  # becomes True after the attempt finishes, success or not
@@ -185,29 +190,124 @@ class LLMProvider:
     # ------------------------------------------------------------------ #
     # Resolution
     # ------------------------------------------------------------------ #
+    def _cooled_down(self, provider: str) -> frozenset[str]:
+        now = time.monotonic()
+        with self._lock:
+            expired = [key for key, until in self._overloaded_until.items() if until <= now]
+            for key in expired:
+                del self._overloaded_until[key]
+            return frozenset(model for prov, model in self._overloaded_until if prov == provider)
+
+    def _mark_overloaded(self, provider: str, model: str) -> None:
+        if not model:
+            return
+        until = time.monotonic() + _OVERLOAD_COOLDOWN_SECONDS
+        with self._lock:
+            self._overloaded_until[(provider, model)] = until
+
+    @staticmethod
+    def _pinned_model_for(role: LLMRole, resolved_provider: str) -> str:
+        pinned, configured_provider = {
+            LLMRole.WORKER: (settings.WORKER_MODEL_NAME, settings.WORKER_PROVIDER),
+            LLMRole.VISION: (settings.VISION_MODEL_NAME, settings.VISION_PROVIDER),
+            LLMRole.MANAGER: (settings.MODEL_NAME, ""),
+        }.get(role, (settings.MODEL_NAME, ""))
+        pinned = pinned.strip()
+        if not pinned:
+            return ""
+        pin_provider = settings.resolve_provider(configured_provider or None)
+        return pinned if resolved_provider == pin_provider else ""
+
+    @staticmethod
+    def _is_gateway_overloaded(exc: Exception) -> bool:
+        status = getattr(exc, "status_code", None)
+        if status in {503, 504}:
+            return True
+        return bool(_GATEWAY_STATUS.search(str(exc)))
+
+    def _is_pinned_request(self, role: LLMRole, resolved_provider: str, model: str | None, allow_fallback: bool) -> bool:
+        if self._pinned_model_for(role, resolved_provider):
+            return True
+        return bool((model or "").strip()) and not allow_fallback
+
+    def _active_spec(
+        self,
+        role: LLMRole,
+        *,
+        model: str | None,
+        temperature: float | None,
+        provider: str | None,
+        max_tokens: int | None,
+        data_mode: str | None,
+        allow_fallback: bool,
+    ) -> tuple[ModelSpec, bool]:
+        spec = self.resolve(
+            role, model=model, temperature=temperature, provider=provider, max_tokens=max_tokens, data_mode=data_mode
+        )
+        pinned = self._is_pinned_request(role, spec.provider, model, allow_fallback)
+        if not pinned and spec.model in self._cooled_down(spec.provider):
+            replacement = self.default_model_for(role, spec.provider)
+            if replacement and replacement != spec.model:
+                spec = self.resolve(
+                    role,
+                    model=replacement,
+                    temperature=temperature,
+                    provider=spec.provider,
+                    max_tokens=max_tokens,
+                    data_mode=data_mode,
+                )
+        return spec, pinned
+
+    def _fallback_spec(
+        self,
+        role: LLMRole,
+        failed_spec: ModelSpec,
+        *,
+        temperature: float | None,
+        max_tokens: int | None,
+        data_mode: str | None,
+    ) -> ModelSpec | None:
+        self._mark_overloaded(failed_spec.provider, failed_spec.model)
+        try:
+            candidate = self.default_model_for(role, failed_spec.provider)
+        except Exception:
+            return None
+        if not candidate or candidate == failed_spec.model:
+            return None
+        return self.resolve(
+            role,
+            model=candidate,
+            temperature=temperature,
+            provider=failed_spec.provider,
+            max_tokens=max_tokens,
+            data_mode=data_mode,
+        )
+
     def default_model_for(self, role: LLMRole, provider: str | None = None) -> str:
         """The model to use when the caller names none.
 
-        A configured ``*_MODEL_NAME`` is an explicit pin and always wins. When it
-        is empty -- the default -- the model is discovered from what the provider
-        actually has installed, so the app runs against any model on any backend
-        instead of failing on two hardcoded Ollama tags that do not exist
-        anywhere else.
+        A configured ``*_MODEL_NAME`` is an explicit pin for its configured
+        provider and always wins there. When empty (or when another provider is
+        addressed), the model is discovered from what the provider has
+        available, skipping models currently cooling down after 503/504 errors.
         """
-        pinned = {
-            LLMRole.WORKER: settings.WORKER_MODEL_NAME,
-            LLMRole.VISION: settings.VISION_MODEL_NAME,
-            LLMRole.MANAGER: settings.MODEL_NAME,
-        }.get(role, settings.MODEL_NAME)
-        if pinned.strip():
-            return pinned.strip()
+        resolved_provider = settings.resolve_provider(provider)
+        pinned = self._pinned_model_for(role, resolved_provider)
+        if pinned:
+            return pinned
 
         # Imported lazily: `llm/__init__` loads this module before `registry`,
         # and discovery must not run as an import side effect.
         from src.core.llm.registry import model_registry
 
         try:
-            return (model_registry.suggest(provider).get(role.value) or "").strip()
+            cooled = self._cooled_down(resolved_provider)
+            suggested = (
+                model_registry.suggest(resolved_provider, exclude=cooled)
+                if cooled
+                else model_registry.suggest(resolved_provider)
+            )
+            return (suggested.get(role.value) or "").strip()
         except Exception as exc:  # pragma: no cover - discovery is best effort
             logger.warning("Model discovery failed while resolving a default", role=role.value, error=str(exc))
             return ""
@@ -230,20 +330,23 @@ class LLMProvider:
         if role != LLMRole.MANAGER or task_tier != TaskTier.LIGHTWEIGHT or configured:
             return configured or self.default_model_for(role, provider)
 
-        fast_name = settings.FAST_MODEL_NAME.strip()
+        resolved_provider = settings.resolve_provider(provider)
+        matches_default_provider = resolved_provider == settings.resolve_provider(None)
+        fast_name = settings.FAST_MODEL_NAME.strip() if matches_default_provider else ""
         # MODEL_NAME is a choice too: only FAST_MODEL_NAME may take over from it.
-        if not fast_name and settings.MODEL_NAME.strip():
+        if matches_default_provider and not fast_name and settings.MODEL_NAME.strip():
             return settings.MODEL_NAME.strip()
         from src.core.llm.registry import model_registry
 
         try:
-            models = model_registry.list_models(provider=provider)
-            installed = {entry.name for entry in models}
+            cooled = self._cooled_down(resolved_provider)
+            models = model_registry.list_models(provider=resolved_provider)
+            installed = {entry.name for entry in models} - cooled
             if fast_name and fast_name in installed:
                 return fast_name
 
             for entry in models:
-                if "embedding" in entry.capabilities or "vision" in entry.capabilities:
+                if entry.name in cooled or "embedding" in entry.capabilities or "vision" in entry.capabilities:
                     continue
                 parameter_size = str(entry.parameter_size or "").strip().upper().rstrip("B")
                 try:
@@ -519,16 +622,24 @@ class LLMProvider:
         if client is not None:
             return client
 
+        forces_thinking: bool | None = None
+        if spec.api_style == "ollama" and spec.model:
+            from src.core.llm.registry import model_registry
+
+            forces_thinking = model_registry.forces_thinking(
+                spec.model, spec.base_url or settings.OLLAMA_BASE_URL
+            )
+
         with self._lock:
             client = self._clients.get(key)
             if client is not None:
                 return client
-            client = self._build_client(spec)
+            client = self._build_client(spec, forces_thinking=forces_thinking)
             if client is not None:
                 self._clients[key] = client
             return client
 
-    def _build_client(self, spec: ModelSpec):
+    def _build_client(self, spec: ModelSpec, *, forces_thinking: bool | None = None):
         if not spec.model:
             # Reached when no model is pinned and discovery found nothing, i.e.
             # the daemon is down or has no models pulled. Constructing a client
@@ -547,15 +658,17 @@ class LLMProvider:
                         num_ctx=spec.num_ctx,
                     )
                 )
-                from src.core.llm.registry import model_registry
-
                 base_url = spec.base_url or settings.OLLAMA_BASE_URL
                 values = dict(generation.values)
                 # A small thinking model spends its whole allowance and context
                 # on hidden reasoning and never answers, so it is told not to.
                 # Larger ones keep their default.
                 thinking: dict[str, bool] = {"reasoning": False} if is_small_model(spec.model) else {}
-                if model_registry.forces_thinking(spec.model, base_url):
+                if forces_thinking is None:
+                    from src.core.llm.registry import model_registry
+
+                    forces_thinking = model_registry.forces_thinking(spec.model, base_url)
+                if forces_thinking:
                     # It thinks regardless, so have the server keep the thought
                     # apart from the answer, and leave room for both.
                     thinking = {"reasoning": True}
@@ -679,27 +792,51 @@ class LLMProvider:
         max_tokens: int | None = None,
         data_mode: str | None = None,
         session_id: str | None = None,
+        allow_fallback: bool = False,
     ) -> str:
         """Blocking completion. Returns "" when the provider is unreachable."""
-        spec = self.resolve(
-            role, model=model, temperature=temperature, provider=provider, max_tokens=max_tokens, data_mode=data_mode
+        spec, pinned = self._active_spec(
+            role,
+            model=model,
+            temperature=temperature,
+            provider=provider,
+            max_tokens=max_tokens,
+            data_mode=data_mode,
+            allow_fallback=allow_fallback,
         )
-        client = self.get_client(spec)
-        if client is None:
-            raise LLMUnavailableError(self._unavailable_message(spec))
         from src.core.llm.admission import endpoint_admission
 
-        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
-        try:
-            with endpoint_admission.hold_sync(spec.provider, base_url=spec.base_url, co_resident=co_resident):
-                response = client.invoke(prompt)
-            text = self._extract_text(response)
-            self._record(spec, role, session_id, response, prompt, text)
-            return text
-        except Exception as exc:
-            cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
-            logger.error("LLM completion failed", provider=spec.provider, model=spec.model, error=cleaned)
-            raise LLMUnavailableError(cleaned) from exc
+        for attempt in range(2):
+            client = self.get_client(spec)
+            if client is None:
+                raise LLMUnavailableError(self._unavailable_message(spec))
+            co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
+            try:
+                with endpoint_admission.hold_sync(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                    response = client.invoke(prompt)
+                text = self._extract_text(response)
+                self._record(spec, role, session_id, response, prompt, text)
+                return text
+            except Exception as exc:
+                if not pinned and self._is_gateway_overloaded(exc):
+                    self._mark_overloaded(spec.provider, spec.model)
+                    if attempt == 0:
+                        fallback = self._fallback_spec(
+                            role, spec, temperature=temperature, max_tokens=max_tokens, data_mode=data_mode
+                        )
+                        if fallback is not None:
+                            logger.warning(
+                                "Switching away from overloaded model",
+                                provider=spec.provider,
+                                failed_model=spec.model,
+                                fallback_model=fallback.model,
+                            )
+                            spec = fallback
+                            continue
+                cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
+                logger.error("LLM completion failed", provider=spec.provider, model=spec.model, error=cleaned)
+                raise LLMUnavailableError(cleaned) from exc
+        raise AssertionError("unreachable")
 
     async def acomplete(
         self,
@@ -711,26 +848,50 @@ class LLMProvider:
         max_tokens: int | None = None,
         data_mode: str | None = None,
         session_id: str | None = None,
+        allow_fallback: bool = False,
     ) -> str:
-        spec = self.resolve(
-            role, model=model, temperature=temperature, provider=provider, max_tokens=max_tokens, data_mode=data_mode
+        spec, pinned = self._active_spec(
+            role,
+            model=model,
+            temperature=temperature,
+            provider=provider,
+            max_tokens=max_tokens,
+            data_mode=data_mode,
+            allow_fallback=allow_fallback,
         )
-        client = self.get_client(spec)
-        if client is None:
-            raise LLMUnavailableError(self._unavailable_message(spec))
         from src.core.llm.admission import endpoint_admission
 
-        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
-        try:
-            async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
-                response = await client.ainvoke(prompt)
-            text = self._extract_text(response)
-            self._record(spec, role, session_id, response, prompt, text)
-            return text
-        except Exception as exc:
-            cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
-            logger.error("LLM completion failed", provider=spec.provider, model=spec.model, error=cleaned)
-            raise LLMUnavailableError(cleaned) from exc
+        for attempt in range(2):
+            client = self.get_client(spec)
+            if client is None:
+                raise LLMUnavailableError(self._unavailable_message(spec))
+            co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
+            try:
+                async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                    response = await client.ainvoke(prompt)
+                text = self._extract_text(response)
+                self._record(spec, role, session_id, response, prompt, text)
+                return text
+            except Exception as exc:
+                if not pinned and self._is_gateway_overloaded(exc):
+                    self._mark_overloaded(spec.provider, spec.model)
+                    if attempt == 0:
+                        fallback = self._fallback_spec(
+                            role, spec, temperature=temperature, max_tokens=max_tokens, data_mode=data_mode
+                        )
+                        if fallback is not None:
+                            logger.warning(
+                                "Switching away from overloaded model",
+                                provider=spec.provider,
+                                failed_model=spec.model,
+                                fallback_model=fallback.model,
+                            )
+                            spec = fallback
+                            continue
+                cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
+                logger.error("LLM completion failed", provider=spec.provider, model=spec.model, error=cleaned)
+                raise LLMUnavailableError(cleaned) from exc
+        raise AssertionError("unreachable")
 
     async def astream(
         self,
@@ -742,54 +903,79 @@ class LLMProvider:
         max_tokens: int | None = None,
         data_mode: str | None = None,
         session_id: str | None = None,
+        allow_fallback: bool = False,
     ) -> AsyncIterator[str]:
         """Yields text deltas as the model produces them.
 
         Falls back to a single yield of the full response when the underlying
         client does not implement ``astream``.
         """
-        spec = self.resolve(
-            role, model=model, temperature=temperature, provider=provider, max_tokens=max_tokens, data_mode=data_mode
+        spec, pinned = self._active_spec(
+            role,
+            model=model,
+            temperature=temperature,
+            provider=provider,
+            max_tokens=max_tokens,
+            data_mode=data_mode,
+            allow_fallback=allow_fallback,
         )
-        client = self.get_client(spec)
-        if client is None:
-            raise LLMUnavailableError(self._unavailable_message(spec))
-
-        if not hasattr(client, "astream"):
-            # `acomplete` books this call itself, so nothing is recorded here.
-            yield await self.acomplete(
-                prompt,
-                role=role,
-                model=model,
-                temperature=temperature,
-                provider=provider,
-                max_tokens=max_tokens,
-                data_mode=data_mode,
-                session_id=session_id,
-            )
-            return
-
-        # Usage arrives on one chunk, usually the last. Held so the whole stream
-        # is booked exactly once, which is what `test_turn_cost` pins.
         from src.core.llm.admission import endpoint_admission
 
-        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
-        produced: list[str] = []
-        counted: Any = None
-        try:
-            async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
-                async for chunk in client.astream(prompt):
-                    text = self._extract_text(chunk)
-                    if getattr(chunk, "usage_metadata", None) or getattr(chunk, "response_metadata", None):
-                        counted = chunk
-                    if text:
-                        produced.append(text)
-                        yield text
-        except Exception as exc:
-            cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
-            logger.error("LLM streaming failed", provider=spec.provider, model=spec.model, error=cleaned)
-            raise LLMUnavailableError(cleaned) from exc
-        self._record(spec, role, session_id, counted, prompt, "".join(produced))
+        for attempt in range(2):
+            client = self.get_client(spec)
+            if client is None:
+                raise LLMUnavailableError(self._unavailable_message(spec))
+
+            if not hasattr(client, "astream"):
+                # `acomplete` books this call itself, so nothing is recorded here.
+                yield await self.acomplete(
+                    prompt,
+                    role=role,
+                    model=model if not pinned else spec.model,
+                    temperature=temperature,
+                    provider=spec.provider,
+                    max_tokens=max_tokens,
+                    data_mode=data_mode,
+                    session_id=session_id,
+                    allow_fallback=not pinned,
+                )
+                return
+
+            # Usage arrives on one chunk, usually the last. Held so the whole stream
+            # is booked exactly once, which is what `test_turn_cost` pins.
+            co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
+            produced: list[str] = []
+            counted: Any = None
+            try:
+                async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                    async for chunk in client.astream(prompt):
+                        text = self._extract_text(chunk)
+                        if getattr(chunk, "usage_metadata", None) or getattr(chunk, "response_metadata", None):
+                            counted = chunk
+                        if text:
+                            produced.append(text)
+                            yield text
+                self._record(spec, role, session_id, counted, prompt, "".join(produced))
+                return
+            except Exception as exc:
+                if not pinned and self._is_gateway_overloaded(exc):
+                    self._mark_overloaded(spec.provider, spec.model)
+                    if attempt == 0 and not produced:
+                        fallback = self._fallback_spec(
+                            role, spec, temperature=temperature, max_tokens=max_tokens, data_mode=data_mode
+                        )
+                        if fallback is not None:
+                            logger.warning(
+                                "Switching away from overloaded model",
+                                provider=spec.provider,
+                                failed_model=spec.model,
+                                fallback_model=fallback.model,
+                            )
+                            spec = fallback
+                            continue
+                cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
+                logger.error("LLM streaming failed", provider=spec.provider, model=spec.model, error=cleaned)
+                raise LLMUnavailableError(cleaned) from exc
 
     async def stream_to(
         self,
@@ -802,6 +988,7 @@ class LLMProvider:
         max_tokens: int | None = None,
         data_mode: str | None = None,
         session_id: str | None = None,
+        allow_fallback: bool = False,
     ) -> str:
         """Streams a completion, invoking ``on_delta`` per chunk, and returns the full text.
 
@@ -819,6 +1006,7 @@ class LLMProvider:
             max_tokens=max_tokens,
             data_mode=data_mode,
             session_id=session_id,
+            allow_fallback=allow_fallback,
         ):
             buffer.append(delta)
             if on_delta is not None:

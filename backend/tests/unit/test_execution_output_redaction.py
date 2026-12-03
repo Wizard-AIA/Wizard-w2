@@ -263,6 +263,7 @@ async def test_the_council_reviews_filtered_output_under_schema_only(monkeypatch
     [
         "NDFrame.describe() got an unexpected keyword argument 'numeric_only'",
         "to_html() got multiple values for argument 'index'",
+        "to_html() takes 1 positional argument but 2 were given",
         "merge() missing 1 required positional argument: 'right'",
     ],
 )
@@ -278,3 +279,13 @@ def test_a_parameter_spelled_from_a_cell_stays_withheld() -> None:
     trace = "TypeError: dict() got an unexpected keyword argument 'zebulon'"
 
     assert "zebulon" not in model_safe_execution_output(trace, [frame], error=True)
+
+
+def test_placeholder_stream_scrubs_unknown_tokens_across_chunks() -> None:
+    from src.core.execution_output import PlaceholderStream
+
+    stream = PlaceholderStream({"Alpha Corp": "<value_1>"})
+    rendered = stream.feed("Leader <value_1> earned <val") + stream.feed("ue_99> today.") + stream.flush()
+
+    assert rendered == "Leader Alpha Corp earned n/a today."
+    assert stream.unknown == {"<value_99>"}

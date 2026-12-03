@@ -194,3 +194,49 @@ async def test_a_turn_consent_permits_only_that_subject_and_never_overrides_deny
     session.permissions.profile = "custom"
     session.permissions.set_ruling("network", "deny")
     assert not await orchestrator._permit(state, session, None, "network", "rates 2026", "Search?")
+
+
+@pytest.mark.asyncio
+async def test_legacy_paused_gate_without_grant_metadata_approves_via_api(monkeypatch) -> None:
+    """Paused nodes saved without a `grant` key still approve using the run-scoped grant."""
+    from src.api.routes.workflows import WorkflowGateDecisionRequest, decide_workflow_gate
+    from src.core.workflows import workflow_engine as shared_engine
+
+    session = session_manager.create()
+    try:
+        dag = ExecutionDAG()
+        dag.add_node(DAGNode(id="analyze", name="Analyze", action="analyze"))
+        run = shared_engine.create_run(session, name="Legacy", goal="Totals", dag=dag)
+        node = run.dag.nodes["analyze"]
+        node.status = NodeStatus.PAUSED
+        node.result = {
+            "_pause_workflow": True,
+            "category": "tool_use",
+            "subject": "analysis_approval:analyze",
+            "tool": "execute_plan",
+            "pending_plan": "1. Compute totals",
+        }
+        run.status = WorkflowStatus.PAUSED
+        shared_engine._runs[run.id] = run
+
+        from src.core.agent.orchestrator import RunResult, orchestrator
+
+        resumed_plans: list[str | None] = []
+
+        async def _fake_run(*, approved_plan=None, **_kwargs):
+            resumed_plans.append(approved_plan)
+            return RunResult(answer="done", code="print(1)", thought="", plan="", image=None, status="completed")
+
+        monkeypatch.setattr(orchestrator, "run", _fake_run)
+
+        out = await decide_workflow_gate(
+            run_id=run.id,
+            node_id="analyze",
+            request=WorkflowGateDecisionRequest(approved=True, resume=True, background=False),
+            session=session,
+        )
+        assert out.status == WorkflowStatus.COMPLETED
+        assert resumed_plans == ["1. Compute totals"]
+    finally:
+        shared_engine._runs.pop(run.id, None) if "run" in locals() else None
+        session_manager.drop(session.id)

@@ -26,6 +26,7 @@ from src.core.infra.session_bus import session_bus
 from src.core.session import Session
 from src.core.tools.sql_tool import ReadOnlySQLError, run_read_only_sql
 from src.core.workflows import build_autonomous_dag, workflow_engine
+from src.core.workflows.engine import _grant_key
 
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"], dependencies=[Depends(require_api_key)])
@@ -211,7 +212,7 @@ async def decide_workflow_gate(
         return WorkflowRunResponse(**run.to_dict())
 
     # The grant key is scoped to this run; the subject is only what the user reads.
-    session.permissions.grant(category, str(pause_meta.get("grant") or subject))
+    session.permissions.grant(category, str(pause_meta.get("grant") or _grant_key(run.id, subject)))
     session_bus.publish(
         session.id,
         {"type": "workflow_gate_decided", "run_id": run.id, "node_id": node_id, "approved": True},

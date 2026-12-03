@@ -81,3 +81,16 @@ test("state machine handles paused approval_required", () => {
   assert.equal(next.message.phase, "awaiting_approval")
   assert.equal(next.isRunning, true) // Mid-run pause
 })
+
+test("terminal final response replaces partial streamed text when non-empty", () => {
+  const initial: TurnState = {
+    message: { ...blankMessage(), content: "Partial streamed text" },
+    isRunning: true,
+    globalPhase: "responding",
+  }
+  const next = reduceTurnState(initial, { type: "final", response: "Authoritative final text" })
+  assert.equal(next.message.content, "Authoritative final text")
+
+  const emptyFinal = reduceTurnState(initial, { type: "final", response: "" })
+  assert.equal(emptyFinal.message.content, "Partial streamed text")
+})

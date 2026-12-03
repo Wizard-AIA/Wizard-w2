@@ -107,6 +107,15 @@ def test_cache_scope_follows_the_conversation_and_documents(loaded_session) -> N
     loaded_session.documents["glossary.md"] = ContextDocument(name="glossary.md", text="net = gross - refunds")
     assert scope() != after_another_question
 
+    # Secondary tables affect multi-table joins, so replacing one invalidates the scope.
+    import pandas as pd
+
+    loaded_session.add_dataset("rates.csv", pd.DataFrame({"currency": ["USD"], "rate": [1.0]}))
+    with_rates = scope()
+    assert with_rates != after_another_question
+    loaded_session.add_dataset("rates.csv", pd.DataFrame({"currency": ["USD"], "rate": [1.2]}))
+    assert scope() != with_rates
+
 
 def test_cache_scope_changes_when_data_model_or_data_mode_changes(loaded_session) -> None:
     from src.core.agent.orchestrator import AnalysisOrchestrator, RunState

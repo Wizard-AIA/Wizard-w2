@@ -106,8 +106,9 @@ from src.core.infra.session_bus import session_bus
 from src.core.ingest.documents import select_small_documents
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
 from src.core.llm.generation import resolve_generation
-from src.core.llm.provider import DataModeViolation, LLMUnavailableError
+from src.core.llm.provider import DataModeViolation, LLMProvider, LLMUnavailableError
 from src.core.llm.reasoning import ReasoningStream, split_reasoning, strip_reasoning
+from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.llm.usage import SessionUsage, usage_ledger
 from src.core.memory import working_memory
 from src.core.permissions import denial_reason, unattended_reason
@@ -210,6 +211,8 @@ class RunState:
     cached_output_hash: str | None = None
     verification_status: str = ""
     grounding_warnings: list[str] = field(default_factory=list)
+    #: The answer has gaps or is raw output standing in for one; never replay it.
+    answer_degraded: bool = False
     warnings: list[str] = field(default_factory=list)
     pending_approval: dict[str, Any] | None = None
     #: Whether the caller can carry a consent question back to a human. False for
@@ -362,6 +365,11 @@ class AnalysisOrchestrator:
 
     @staticmethod
     def _manager_model(state: RunState, session: Session) -> str | None:
+        return state.manager_model or session.models.manager
+
+    @staticmethod
+    def _llm_manager_model(state: RunState, session: Session) -> str | None:
+        """Model passed to `llm_provider` for manager turns; uses fast-tier selection when chosen."""
         return state.manager_model or session.models.manager
 
     @staticmethod
@@ -864,7 +872,7 @@ class AnalysisOrchestrator:
                 return self._result(state, "failed")
 
             await self._verify(state, session, emitter, budget)
-            while self._confidence_requires_more_work(state, budget):
+            while not self._out_of_time(state) and self._confidence_requires_more_work(state, budget):
                 state.tool_calls.append(
                     {
                         "tool": "stopping_policy",
@@ -1013,12 +1021,13 @@ class AnalysisOrchestrator:
             prompt,
             on_delta=on_delta,
             role=LLMRole.MANAGER,
-            model=self._manager_model(state, session),
+            model=self._llm_manager_model(state, session),
             temperature=session.models.temperature,
             provider=session.models.manager_provider,
             max_tokens=self._budget(state, session, "converse", prompt, LLMRole.MANAGER),
             data_mode=session.data_mode,
             session_id=session.id,
+            allow_fallback=not session.models.manager,
         )
         await emit_pieces(splitter.flush())
         tail = gate.flush()
@@ -1085,30 +1094,57 @@ class AnalysisOrchestrator:
         """
         handle = session.active_handle
         dataset_hash = handle.content_hash if handle is not None else "no-dataset"
+        active_key = handle.table_key if handle is not None else ""
         models = session.models
         manager_provider = settings.resolve_provider(models.manager_provider)
         worker_provider = settings.resolve_provider(models.worker_provider)
         vision_provider = settings.resolve_provider(models.vision_provider)
+        manager_model = (
+            (state.manager_model if state and state.manager_model else None)
+            or models.manager
+            or LLMProvider._pinned_model_for(LLMRole.MANAGER, manager_provider)
+            or "auto"
+        )
+        worker_model = (
+            models.worker
+            or LLMProvider._pinned_model_for(LLMRole.WORKER, worker_provider)
+            or "auto"
+        )
+        vision_model = (
+            models.vision
+            or LLMProvider._pinned_model_for(LLMRole.VISION, vision_provider)
+            or "auto"
+        )
         # One-shot answers (direct/inspect) are not verified; an investigation is.
         # Keeping them apart means a solution that was never re-derived cannot be
         # replayed as if it had been.
         family = "agentic" if route is None or route.workflow not in (Workflow.DIRECT, Workflow.INSPECT) else "direct"
-        # What else the code was written against: the reference documents, and
-        # for a follow-up ("and by region?") the questions it follows.
+        # What else the code was written against: all loaded tables, all attached
+        # documents (keyed and sorted cleanly), and prior user turns.
         asked = state.instruction.strip() if state else ""
-        context = [
-            sorted(document.content_hash for document in session.documents.values()),
-            [
+        context = {
+            "tables": [
+                [tbl.table_key, name, tbl.content_hash]
+                for name, tbl in sorted(session.datasets.items())
+            ],
+            "active_table_key": active_key,
+            "documents": [
+                [name, document.content_hash]
+                for name, document in sorted(session.documents.items())
+            ],
+            "history": [
                 text
                 for message in session.history()
                 if message["role"] == "user" and (text := (message.get("content") or "").strip()) != asked
             ],
-        ]
-        context_hash = hashlib.sha256(json.dumps(context).encode("utf-8")).hexdigest()[:16]
+        }
+        context_hash = hashlib.sha256(json.dumps(context, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
         return "|".join(
             (
+                "v=2",
                 f"dataset={dataset_hash}",
+                f"active_table={active_key}",
                 f"context={context_hash}",
                 f"data_mode={session.data_mode}",
                 f"redaction=manager:{int(AnalysisOrchestrator._redact_for(session, 'manager'))},"
@@ -1118,9 +1154,9 @@ class AnalysisOrchestrator:
                 f"mode={state.mode if state else 'auto'}",
                 f"deep={int(bool(route and route.deep))}",
                 f"tier={state.task_tier.value if state else 'standard'}",
-                f"manager={state.manager_model if state and state.manager_model else models.manager or 'auto'}@{manager_provider}",
-                f"worker={models.worker or 'auto'}@{worker_provider}",
-                f"vision={models.vision or 'auto'}@{vision_provider}",
+                f"manager={manager_model}@{manager_provider}",
+                f"worker={worker_model}@{worker_provider}",
+                f"vision={vision_model}@{vision_provider}",
                 f"temperature={models.temperature if models.temperature is not None else 'default'}",
             )
         )
@@ -1326,12 +1362,13 @@ class AnalysisOrchestrator:
             prompt,
             on_delta=on_delta,
             role=LLMRole.MANAGER,
-            model=self._manager_model(state, session),
+            model=self._llm_manager_model(state, session),
             temperature=session.models.temperature,
             provider=session.models.manager_provider,
             max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
             data_mode=session.data_mode,
             session_id=session.id,
+            allow_fallback=not session.models.manager,
         )
         await emit_chunks(splitter.flush())
         return "".join(buffer)
@@ -1558,12 +1595,13 @@ class AnalysisOrchestrator:
             raw = await llm_provider.acomplete(
                 prompt,
                 role=LLMRole.MANAGER,
-                model=self._manager_model(state, session),
+                model=self._llm_manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "decision", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
+                allow_fallback=not session.models.manager,
             )
         except LLMUnavailableError:
             # Losing the manager mid-run should not lose the work already done.
@@ -1848,12 +1886,13 @@ class AnalysisOrchestrator:
             revised = await llm_provider.acomplete(
                 prompt,
                 role=LLMRole.MANAGER,
-                model=self._manager_model(state, session),
+                model=self._llm_manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
+                allow_fallback=not session.models.manager,
             )
         except LLMUnavailableError:
             return
@@ -2494,8 +2533,26 @@ class AnalysisOrchestrator:
             max_tokens=self._budget(state, session, "code", prompt, LLMRole.WORKER),
             data_mode=session.data_mode,
             session_id=session.id,
+            allow_fallback=not session.models.worker,
         )
         state.code = restore_placeholders(self._extract_code(raw), placeholders)
+        if not state.code and settings.resolve_provider(session.models.worker_provider) in LOCAL_PROVIDERS:
+            nudge = (
+                f"{prompt}\n\nYour previous reply contained no Python code. "
+                "Output ONLY one ```python ... ``` block solving the task using `df` and `tables`."
+            )
+            raw = await llm_provider.acomplete(
+                nudge,
+                role=LLMRole.WORKER,
+                model=session.models.worker,
+                temperature=session.models.temperature,
+                provider=session.models.worker_provider,
+                max_tokens=self._budget(state, session, "code", nudge, LLMRole.WORKER),
+                data_mode=session.data_mode,
+                session_id=session.id,
+                allow_fallback=not session.models.worker,
+            )
+            state.code = restore_placeholders(self._extract_code(raw), placeholders)
 
         await emit(emitter, EventType.STEP_END, id=step_id, ok=bool(state.code), duration_ms=state.elapsed_ms)
         if state.code:
@@ -2618,8 +2675,21 @@ class AnalysisOrchestrator:
             return
 
         handle = session.active_handle
+        table_state = "|".join(f"{t.table_key}:{t.content_hash}" for _, t in sorted(session.datasets.items()))
+        reference_documents = self._reference_documents(state, session, budget, "worker")
+        redacted_output = self._output_for_model(session, "worker", state.output, error=bool(state.error))
         verification_key = hashlib.blake2b(
-            f"{state.code}::{handle.content_hash if handle else ''}".encode(), digest_size=12
+            json.dumps(
+                {
+                    "code": state.code,
+                    "output": redacted_output,
+                    "active_table": handle.table_key if handle else "",
+                    "tables": table_state,
+                    "docs": reference_documents,
+                },
+                sort_keys=True,
+            ).encode(),
+            digest_size=12,
         ).hexdigest()
         cached = session.get_cached_verification(verification_key)
 
@@ -2640,8 +2710,9 @@ class AnalysisOrchestrator:
             try:
                 verification_prompt = create_verification_prompt(
                     state.instruction,
-                    state.code,
-                    self._output_for_model(session, "worker", state.output, error=bool(state.error)),
+                    self._code_for_model(session, "worker", state.code),
+                    redacted_output,
+                    reference_documents=reference_documents,
                 )
                 raw = await llm_provider.acomplete(
                     verification_prompt,
@@ -2652,6 +2723,7 @@ class AnalysisOrchestrator:
                     max_tokens=self._budget(state, session, "code", verification_prompt, LLMRole.WORKER),
                     data_mode=session.data_mode,
                     session_id=session.id,
+                    allow_fallback=not session.models.worker,
                 )
             except LLMUnavailableError:
                 await emit(emitter, EventType.STEP_END, id="verify", ok=False, duration_ms=state.elapsed_ms)
@@ -3070,25 +3142,43 @@ class AnalysisOrchestrator:
                 prompt,
                 on_delta=on_delta,
                 role=LLMRole.MANAGER,
-                model=self._manager_model(state, session),
+                model=self._llm_manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "answer", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
+                allow_fallback=not session.models.manager,
             )
             await emit_chunks(splitter.flush())
             await emit_answer(restorer.flush())
             state.answer = "".join(chunks).strip()
         except LLMUnavailableError:
             # Falling back to raw output is strictly better than failing the turn.
-            state.answer = state.output
-            await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
+            state.answer_degraded = True
+            already = "".join(chunks).strip()
+            if already:
+                suffix = f"\n\n---\n\n{state.output}" if state.output and state.output != already else ""
+                state.answer = f"{already}{suffix}"
+                if suffix:
+                    await emit(emitter, EventType.CONTENT_DELTA, content=suffix)
+            else:
+                state.answer = state.output or "The analysis completed, but the summary model was unavailable."
+                await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
+            note = "The answer summary model was unavailable, so raw analysis output is shown."
+            state.warnings.append(note)
+            await emit(emitter, EventType.WARNING, content=note)
 
         if not state.answer:
+            state.answer_degraded = True
             state.answer = state.output or "The analysis completed but produced no output."
+            note = "The summary model returned an empty answer, so raw analysis output is shown."
+            state.warnings.append(note)
+            await emit(emitter, EventType.WARNING, content=note)
+            await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
 
         if restorer.unknown:
+            state.answer_degraded = True
             note = (
                 f"The answer referred to {len(restorer.unknown)} value(s) the code never printed; "
                 "they are shown as n/a."
@@ -3289,7 +3379,12 @@ class AnalysisOrchestrator:
             scope = state.cache_scope or self._cache_scope(session, state.route, state)
             # A path in the answer belongs to this session only.
             workspace = runtime_backend.workspace_for(session.id).as_posix()
-            answer_is_cacheable = bool(state.answer and not state.grounding_warnings and workspace not in state.answer)
+            answer_is_cacheable = bool(
+                state.answer
+                and not state.answer_degraded
+                and not state.grounding_warnings
+                and workspace not in state.answer
+            )
             semantic_cache.add(
                 state.instruction,
                 columns,

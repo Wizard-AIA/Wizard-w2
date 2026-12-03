@@ -596,7 +596,8 @@ Translate the analytical request and plan into robust, vectorized, and flawless 
 Engineering Standards:
 - Write vectorized pandas queries rather than slow Python `for` loops over rows; use duckdb only when listed above.
 - For large datasets or heavy group-bys, prefer Polars lazy execution (`pl.from_pandas(df).lazy()`) when listed above.
-- Type Safety & Aggregations: Always isolate numeric columns before computing correlations, covariance, or mathematical reductions (e.g. `num_df = df.select_dtypes(include='number')` or specify `numeric_only=True` in pandas methods like `.corr()`, `.mean()`, `.median()`, `.std()`).
+- Type Safety & Aggregations: Always isolate numeric columns before computing correlations, covariance, or mathematical reductions (e.g. `num_df = df.select_dtypes(include='number')`, `num_df.describe()`, or pass `numeric_only=True` only to pandas methods that support it such as `.corr()`, `.mean()`, `.median()`, `.std()`). Never pass `numeric_only` to `.describe()` (which only accepts `percentiles`, `include`, `exclude` in pandas 3).
+- HTML / Table Formatting Contracts: Call `frame.to_html(index=False)` using keyword arguments (`buf` is the only positional argument in pandas 3). Use Plotly `fig.write_html(plot_output_path, include_plotlyjs="cdn")` or `fig.to_html(full_html=False, include_plotlyjs="cdn")` only with documented keyword parameters.
 - Estimator & Modeling Hygiene: Statistical and ML estimators require clean, numeric, complete matrices. Always inspect and resolve missing values (`.dropna()` or explicit imputation) and encode categorical features before fitting.
 - API Contracts (only for libraries listed above): Use `scikit-learn` for predictive modeling, cross-validation and metrics; its linear `coef_` is 2D for classifiers, so index it before building a Series. Use `statsmodels.api` for hypothesis tests, p-values and confidence intervals. Without them, use numpy, scipy or pandas. Never access non-existent estimator attributes.
 - Mixed dates: Parse with `pd.to_datetime(series, format='mixed', errors='coerce', utc=True).dt.tz_localize(None)` and print how many values failed to parse.
@@ -867,7 +868,12 @@ You are the Principal Data Scientist revising your analytical strategy based on 
 </instructions>"""
 
 
-def create_verification_prompt(instruction: str, code: str, output: str) -> str:
+def create_verification_prompt(
+    instruction: str,
+    code: str,
+    output: str,
+    reference_documents: str = "",
+) -> str:
     """Worker prompt: re-derive the headline result by a different route.
 
     An independent recomputation catches the errors a self-review never does --
@@ -875,6 +881,11 @@ def create_verification_prompt(instruction: str, code: str, output: str) -> str:
     wrong denominator all produce confident, plausible, wrong numbers.
     """
     trimmed = output if len(output) <= 2000 else output[:2000] + "\n... (truncated)"
+    docs_block = (
+        f"<reference_documents>\n{reference_documents.strip()}\n</reference_documents>\n\n"
+        if reference_documents.strip()
+        else ""
+    )
     return f"""<role>
 You are an Independent Quantitative Auditor verifying an analytical calculation. Assume the previous code may contain subtle bugs.
 </role>
@@ -893,7 +904,7 @@ You are an Independent Quantitative Auditor verifying an analytical calculation.
 {trimmed}
 </result_it_produced>
 
-<instructions>
+{docs_block}<instructions>
 Write concise Python that independently re-computes the SAME headline metric using an ALTERNATIVE methodology:
 - If the original used `groupby()`, use a `pivot_table()`, `duckdb.sql()`, or cross-tabulation.
 - If the original computed an aggregate, reconcile against total row sums or population counts.

@@ -98,9 +98,16 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
     backend = active_backend()
 
     if backend == "docker":
+        from src.core.tools.daemon import DaemonUnavailableError
         from src.core.tools.sandbox import sandbox_pool
 
-        return sandbox_pool.get(session_id, create=create)
+        runtime = sandbox_pool.get(session_id, create=create)
+        if runtime is not None or not create:
+            return runtime
+        if settings.HOST_SANDBOX == "require":
+            reason = sandbox_pool.start_errors.get(session_id, "the Docker sandbox failed to start")
+            raise DaemonUnavailableError(f"Code was not run (HOST_SANDBOX=require): {reason}")
+        return None
 
     if backend == "host":
         from src.core.tools.host_runtime import host_runtime_pool

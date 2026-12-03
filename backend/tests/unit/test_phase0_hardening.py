@@ -324,3 +324,47 @@ async def test_answer_preserves_computed_evidence_under_remote_schema_only(monke
         assert state.answer == "Total revenue is 300."
     finally:
         session_manager.drop(sess.id)
+
+
+@pytest.mark.asyncio
+async def test_blank_or_partial_synthesis_marks_answer_degraded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Empty synthesis or mid-stream unavailability marks the answer degraded so it is never cached as gold."""
+    import pandas as pd
+
+    from src.core.agent.orchestrator import RunState, orchestrator
+    from src.core.llm.provider import LLMUnavailableError
+    from src.core.session import session_manager
+
+    sess = session_manager.create()
+    try:
+        sess.add_dataset("sales.csv", pd.DataFrame({"revenue": [100, 200]}))
+
+        async def _empty_stream_to(prompt, *, on_delta, **_kwargs):
+            del prompt, on_delta
+            return ""
+
+        monkeypatch.setattr("src.core.agent.orchestrator.llm_provider.stream_to", _empty_stream_to)
+        state = RunState(instruction="sum revenue")
+        state.code = "print(df['revenue'].sum())"
+        state.output = "300"
+        await orchestrator._answer(state, sess, None)
+        assert state.answer_degraded is True
+        assert state.answer == "300"
+        assert state.warnings
+
+        async def _partial_then_fail(prompt, *, on_delta, **_kwargs):
+            del prompt
+            await on_delta("Partial text")
+            raise LLMUnavailableError("lost connection")
+
+        monkeypatch.setattr("src.core.agent.orchestrator.llm_provider.stream_to", _partial_then_fail)
+        state2 = RunState(instruction="sum revenue")
+        state2.code = "print(df['revenue'].sum())"
+        state2.output = "300"
+        await orchestrator._answer(state2, sess, None)
+        assert state2.answer_degraded is True
+        assert "Partial text" in state2.answer
+        assert "300" in state2.answer
+        assert state2.warnings
+    finally:
+        session_manager.drop(sess.id)

@@ -316,6 +316,14 @@ _HINTS = tuple(
         (r"Length mismatch|Length of values", "two lengths do not match"),
         (r"No such file or directory", "no such file; use the preloaded `df` and `tables[...]`"),
         (r"exceeded the memory limit", "out of memory; work on fewer rows or in chunks"),
+        (
+            r"describe\(\) got an unexpected keyword argument 'numeric_only'",
+            "DataFrame.describe() does not take numeric_only in pandas 3; filter first with df.select_dtypes(include='number').describe()",
+        ),
+        (
+            r"to_html\(\) (?:got an unexpected keyword|takes \d+)",
+            "use keyword arguments on DataFrame.to_html(index=False) or fig.write_html(path)",
+        ),
     )
 )
 
@@ -333,6 +341,7 @@ _OWN_ERROR = re.compile(
 _BAD_CALL = re.compile(
     r"[\w.<>]+\(\) (?:got an unexpected keyword argument|got multiple values for argument) '(\w+)'"
     r"|[\w.<>]+\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]+?(?=$|\.)"
+    r"|[\w.<>]+\(\) takes (?:\d+ to \d+|\d+) positional arguments? but \d+ (?:was|were) given"
 )
 
 
@@ -362,7 +371,8 @@ def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
         details.append(f"name '{undefined[1]}' is not defined")
     elif kind == "TypeError" and (call := _BAD_CALL.match(message.strip())):
         # A parameter spelled from a cell (``f(**{value: 1})``) stays withheld.
-        if not (call[1] and _is_value(call[1], frames)):
+        arg = call[1] if call.lastindex else None
+        if not (arg and _is_value(arg, frames)):
             details.append(call[0])
     elif kind in {"AttributeError", "ModuleNotFoundError", "ImportError"}:
         attribute = re.search(r"(?:no attribute|No module named|cannot import name) '([\w.]+)'", message)

@@ -27,6 +27,7 @@ host subprocess backend runs exactly the same daemon -- see
 from __future__ import annotations
 
 import atexit
+import inspect
 import io
 import os
 import secrets
@@ -161,6 +162,8 @@ class SandboxSession(DaemonClient):
 
         if not self._wait_ready():
             logger.warning("Sandbox daemon did not become ready", session=self.session_id)
+            self.stop()
+            raise DaemonUnavailableError(f"Sandbox daemon did not become ready for session {self.session_id}.")
 
         logger.info("Sandbox session started", session=self.session_id, port=self.port)
 
@@ -208,14 +211,23 @@ class SandboxSession(DaemonClient):
         while the daemon is still importing pandas, so the first real request
         was reset.
         """
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        accepts_timeout = any(
+            param.kind == inspect.Parameter.VAR_KEYWORD or name == "timeout"
+            for name, param in inspect.signature(self._request).parameters.items()
+        )
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
             try:
-                if self._request({"action": "ping"}).get("pong"):
+                reply = (
+                    self._request({"action": "ping"}, timeout=min(1.0, remaining))
+                    if accepts_timeout
+                    else self._request({"action": "ping"})
+                )
+                if reply.get("pong") and time.monotonic() <= deadline:
                     return True
             except Exception as exc:
                 logger.debug("Sandbox daemon is not answering yet", session=self.session_id, error=str(exc))
-            time.sleep(0.2)
+            time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
         return False
 
     def _put_file(self, path: str, content: str):
@@ -270,6 +282,7 @@ class SandboxPool:
         self._client = None
         self._client_checked = False
         self._sessions: dict[str, SandboxSession] = {}
+        self.start_errors: dict[str, str] = {}
         self._lock = threading.Lock()
         atexit.register(self.shutdown)
 
@@ -334,8 +347,10 @@ class SandboxPool:
                 session.start()
             except Exception as exc:
                 logger.error("Failed to start sandbox session", session=session_id, error=str(exc))
+                self.start_errors[session_id] = str(exc)
                 session.stop()
                 return None
+            self.start_errors.pop(session_id, None)
             self._sessions[session_id] = session
             return session
 

@@ -92,6 +92,12 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Unpinned cloud requests that hit 503/504 overload put the failing model on cooldown and fall back to the next suggested sibling (preferring `gemini-2.5-flash` on Gemini); global role pins only bind to their configured provider.
+- Pandas 3 `.describe()` (`numeric_only`) and `to_html()` positional-argument mistakes are surfaced clearly under schema-only redaction, verification prompts receive redacted code and reference documents, and confidence refinement respects the turn deadline.
+- Exact-repeat caching and Phase 14 verification keys now cover all loaded tables, active table key, and sorted reference document state; empty or interrupted answer synthesis marks `answer_degraded` cleanly and keeps terminal responses authoritative in the UI.
+- Workflow gate approvals share the run-scoped grant key for pre-upgrade paused nodes, and unready Docker sandboxes clean up, bound ping deadlines strictly, and block execution when `HOST_SANDBOX=require`.
+- When a cloud model is overloaded (503/504), the message now says which other model to pick.
+- An answer with unfilled values, or raw output shown because the model was unreachable, is no longer saved and replayed as the answer to a repeat question.
 - The planner is now told about every loaded table, not only the active one, so it can plan against the right file.
 - Under schema-only, a wrong function call (unknown, repeated or missing argument) is now named to the model, so it can correct its code instead of retrying blind.
 - Under schema-only, a failed run told the cloud model only the error type and
