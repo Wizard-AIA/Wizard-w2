@@ -105,6 +105,8 @@ func runWithEnv(env *commands.Env, cmd string, rest []string) int {
 		return commands.RunExecute(env, rest)
 	case "run-follow":
 		return commands.RunFollow(env, rest)
+	case "mcp":
+		return commands.RunMCP(env, rest)
 	case "sessions":
 		return commands.RunSessions(env, rest)
 	case "workflow":

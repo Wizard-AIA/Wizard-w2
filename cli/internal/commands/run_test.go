@@ -307,3 +307,29 @@ func TestWorkflowGateNoResumePreservesFalse(t *testing.T) {
 		t.Fatalf("expected explicit resume=false in JSON payload, got %s", string(rawBody))
 	}
 }
+
+func TestMCPCommandHelpAndValidation(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+
+	if code := RunMCP(env, []string{"--help"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("wizard mcp [flags]")) {
+		t.Fatalf("mcp --help failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := RunMCP(env, []string{"--disclosure", "unsafe"}); code != exitcode.Usage {
+		t.Fatalf("expected exitcode.Usage on invalid disclosure, got %d (stderr=%s)", code, errBuf.String())
+	}
+
+	errBuf.Reset()
+	if code := RunMCP(env, []string{"--session", "s-1", "unexpected-arg"}); code != exitcode.Usage {
+		t.Fatalf("expected exitcode.Usage on unexpected positional arg, got %d", code)
+	}
+
+	// Valid flags without a configured Python venv must fail with exitcode.Environment.
+	errBuf.Reset()
+	if code := RunMCP(env, []string{"--session", "s-1", "--disclosure", "schema_only"}); code != exitcode.Environment {
+		t.Fatalf("expected exitcode.Environment when venv is absent, got %d (stderr=%s)", code, errBuf.String())
+	}
+}
