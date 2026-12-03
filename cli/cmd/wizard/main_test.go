@@ -73,6 +73,12 @@ func TestRemoteCommandsDoNotRequireCheckout(t *testing.T) {
 	if code := run([]string{"run"}); code != exitcode.Usage {
 		t.Fatalf("remote-capable run without arguments exit = %d, want usage (not checkout error)", code)
 	}
+	if code := run([]string{"run", "--url", "file:///unsupported"}); code != exitcode.Usage {
+		t.Fatalf("run --url without a goal exit = %d, want usage (not checkout error)", code)
+	}
+	if code := run([]string{"sessions"}); code != exitcode.Usage {
+		t.Fatalf("sessions without an action exit = %d, want usage (not checkout error)", code)
+	}
 	if !isHTTPCommand("status", []string{"--url", "http://127.0.0.1:1"}) {
 		t.Fatal("status with --url must use the checkout-free client environment")
 	}
@@ -82,5 +88,9 @@ func TestRemoteCommandsDoNotRequireCheckout(t *testing.T) {
 	t.Setenv("WIZARD_API_URL", "")
 	if code := run([]string{"status", "--url", "file:///unsupported"}); code != exitcode.OK {
 		t.Fatalf("remote status without a checkout exit = %d, want 0", code)
+	}
+	t.Setenv("WIZARD_API_URL", "file:///unsupported")
+	if code := run([]string{"status"}); code != exitcode.OK {
+		t.Fatalf("status with WIZARD_API_URL and no checkout exit = %d, want 0", code)
 	}
 }

@@ -44,3 +44,20 @@ func TestRuntimePythonOrderAndInstallTarget(t *testing.T) {
 		t.Fatalf("RuntimePython() = %q, %v; want WIZARD_PYTHON", got, ok)
 	}
 }
+
+func TestRuntimePythonRecognizesSymlinkedVenv(t *testing.T) {
+	t.Setenv("WIZARD_PYTHON", "")
+	root := t.TempDir()
+	target := filepath.Join(root, "actual-venv")
+	want := writeInterpreter(t, target)
+	link := filepath.Join(root, "linked-venv")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	env := &Env{VenvDir: link}
+	got, ok := env.RuntimePython()
+	if !ok || got != venvExe(link, "python") || got == want {
+		t.Fatalf("RuntimePython() = %q, %v; want interpreter through symlink %q", got, ok, venvExe(link, "python"))
+	}
+}

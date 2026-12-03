@@ -48,3 +48,17 @@ func TestStatusWithoutCheckoutIgnoresDotEnvInWorkingDirectory(t *testing.T) {
 		t.Fatalf("status read a .env that is not Wizard's:\n%s", out.String())
 	}
 }
+
+func TestStatusUsesWizardAPIURLEnvironment(t *testing.T) {
+	const remote = "file:///unsupported"
+	t.Setenv("WIZARD_API_URL", remote)
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf, ConfigDir: t.TempDir(), RunDir: t.TempDir(), LogsDir: t.TempDir()}
+
+	if code := RunStatus(env, nil); code != exitcode.OK {
+		t.Fatalf("status exit = %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "backend at "+remote+":") {
+		t.Fatalf("status did not use WIZARD_API_URL:\n%s", out.String())
+	}
+}
