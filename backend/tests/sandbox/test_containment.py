@@ -136,10 +136,12 @@ def _attempt(running, body: str) -> str:
 def test_the_analysis_stack_still_works_inside_the_sandbox(session) -> None:
     output = _attempt(
         session,
-        "import pandas as pd, matplotlib.pyplot as plt, tempfile, getpass\n"
+        "import pandas as pd, matplotlib.pyplot as plt, tempfile, getpass, sys\n"
         "df = pd.DataFrame({'a': [1, 2, 3]})\n"
         "plt.plot(df.a); plt.savefig('p.png'); df.to_csv('o.csv'); tempfile.NamedTemporaryFile().close()\n"
-        "assert getpass.getuser()\n"
+        # The user lookup is what the one macOS mach service is granted for. The
+        # stripped environment has no USERNAME, so Windows cannot answer it.
+        "assert sys.platform == 'win32' or getpass.getuser()\n"
         "print('SUM', df.a.sum())",
     )
 
