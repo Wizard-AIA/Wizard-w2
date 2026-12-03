@@ -207,9 +207,6 @@ async def decide_workflow_gate(
 
     # The grant key is scoped to this run; the subject is only what the user reads.
     session.permissions.grant(category, str(pause_meta.get("grant") or subject))
-    query = str(pause_meta.get("query") or "")
-    if query:
-        session.permissions.grant("network", query)
     session_bus.publish(
         session.id,
         {"type": "workflow_gate_decided", "run_id": run.id, "node_id": node_id, "approved": True},

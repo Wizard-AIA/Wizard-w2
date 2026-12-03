@@ -579,6 +579,7 @@ class WorkflowEngine:
         approved_plan = str(node.payload["approved_plan"]) if node.payload.get("approved_plan") else None
         approved_search = str(node.payload["approved_search"]) if node.payload.get("approved_search") else None
 
+        consent: dict[str, Any] = {}
         prior = node.result if isinstance(node.result, dict) and node.result.get("_pause_workflow") else None
         if prior is not None:
             category = str(prior.get("category") or "tool_use")
@@ -596,9 +597,11 @@ class WorkflowEngine:
                 )
                 if not approved:
                     return prior
-                if search_query:
-                    session.permissions.grant("network", search_query)
                 approved_search = search_query or None
+                # Handed to this turn only: a session grant would let a later run
+                # repeat the search without asking.
+                if approved_search:
+                    consent = {"consented": frozenset({("network", approved_search)})}
                 approved_plan = None
             else:
                 # A plan the user asked to review is not covered by the
@@ -621,6 +624,7 @@ class WorkflowEngine:
             emitter=collector,
             approved_plan=approved_plan,
             approved_search=approved_search,
+            **consent,
         )
         if res.status in {"error", "failed"}:
             raise RuntimeError(res.answer or f"Analysis ended with status={res.status}")

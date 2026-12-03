@@ -46,7 +46,11 @@ def test_storing_the_same_entry_again_replaces_it() -> None:
         ("include refunds in revenue", "exclude refunds from revenue"),
     ],
 )
-def test_near_duplicate_questions_never_reuse_each_others_code(stored_question: str, new_question: str) -> None:
+def test_near_duplicate_questions_never_reuse_each_others_code(
+    monkeypatch: pytest.MonkeyPatch, stored_question: str, new_question: str
+) -> None:
+    # A confident similarity match, which is what the old cache acted on.
+    monkeypatch.setattr("src.core.embeddings.embedding_service.rank", lambda *args, **kwargs: [(0.99, 0)])
     cache = SemanticCache()
     columns = ["revenue", "year", "refund"]
     cache.add(stored_question, columns, "print('wrong question')", scope="fixed-scope")

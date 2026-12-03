@@ -35,6 +35,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   Workflows & Swarm panel in the frontend artifacts drawer.
 
 ### Security
+- Approving a web search in one workflow run also authorized the same query in later runs of that session. The approval now applies to that turn only.
 - A workflow SQL step returned preview rows to the model under `schema_only` when no provider was assigned to the manager role and the default provider was a cloud one.
 - **Schema-only now covers execution output.** Cloud-bound prompts under `schema_only` carried printed rows, identifiers and error messages quoting values. They now carry computed summaries and error types: rows, column dumps and identifier, contact, name and free-text values are withheld. Cloud reviewers, previously skipped under this policy, now run on the filtered output. This is best effort, not anonymisation (see `docs/security.md`).
 - Updated `cross-spawn` (7.1.2), `minimatch` (11.0.10, through `typescript-eslint` 8.74.0) and `langgraph` (1.2.25) to close four Dependabot alerts. The two npm packages are build-time lint tools only.

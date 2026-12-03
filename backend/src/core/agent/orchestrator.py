@@ -207,6 +207,8 @@ class RunState:
     #: REST and the CLI, where an `ask` has nobody to ask and must resolve to a
     #: stated denial rather than parking the request.
     can_prompt: bool = False
+    #: ``(category, subject)`` pairs the user approved for this turn alone.
+    consented: frozenset[tuple[str, str]] = frozenset()
     verification: str = ""
     grounding: GroundingReport = field(default_factory=GroundingReport)
     usage: dict[str, Any] = field(default_factory=dict)
@@ -469,6 +471,10 @@ class AnalysisOrchestrator:
             record("allowed")
             return True
 
+        if ruling != "deny" and (category, subject) in state.consented:
+            record("approved")
+            return True
+
         if ruling == "deny":
             record("denied")
             await self._refuse(state, emitter, denial_reason(category, subject, asked=False))
@@ -682,6 +688,7 @@ class AnalysisOrchestrator:
         approved_search: str | None = None,
         previous_code: str | None = None,
         can_prompt: bool = False,
+        consented: frozenset[tuple[str, str]] = frozenset(),
     ) -> RunResult:
         """Executes one turn. Returns when the run completes or pauses for approval.
 
@@ -703,7 +710,7 @@ class AnalysisOrchestrator:
         route, instruction, resumed_plan = self._decide_route(
             session, instruction, mode, last_task, approved_plan, approved_search
         )
-        state = RunState(instruction=instruction, mode=mode, can_prompt=can_prompt)
+        state = RunState(instruction=instruction, mode=mode, can_prompt=can_prompt, consented=consented)
         state.usage_snapshot = usage_ledger.snapshot_many([session.id])
         state.trace.mode = mode
         started = time.monotonic()

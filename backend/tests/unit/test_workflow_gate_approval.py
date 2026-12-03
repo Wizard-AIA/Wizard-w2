@@ -132,3 +132,65 @@ async def test_reviewed_plan_is_not_released_by_auto_approve_profile(monkeypatch
         assert approved_plans == [None]
     finally:
         session_manager.drop(session.id)
+
+
+@pytest.mark.asyncio
+async def test_approving_a_web_search_does_not_authorize_it_for_the_next_run(monkeypatch) -> None:
+    """The query was also granted to the session, so a later run searched without asking."""
+    from src.core.agent.orchestrator import RunResult, orchestrator
+
+    consents: list[frozenset] = []
+
+    async def _wants_search(*, approved_search=None, consented=frozenset(), **_kwargs):
+        consents.append(consented)
+        done = approved_search is not None
+        return RunResult(
+            answer="done" if done else "May I search?",
+            code="",
+            thought="",
+            plan="",
+            image=None,
+            status="completed" if done else "awaiting_approval",
+            pending_approval=None if done else {"tool": "web_search", "query": "rates 2026"},
+        )
+
+    monkeypatch.setattr(orchestrator, "run", _wants_search)
+    session = session_manager.create()
+    engine = WorkflowEngine()
+    try:
+        session.permissions.profile = "ask-always"
+
+        def new_run():
+            dag = ExecutionDAG()
+            dag.add_node(DAGNode(id="analyze", name="Analyze", action="analyze"))
+            return engine.create_run(session, name="Search", goal="Rates", dag=dag)
+
+        first = new_run()
+        paused = await engine.execute_run(first.id, session)
+        pause = paused.dag.nodes["analyze"].result
+        session.permissions.grant(pause["category"], pause["grant"])
+        assert (await engine.execute_run(first.id, session)).status == WorkflowStatus.COMPLETED
+        assert consents[-1] == frozenset({("network", "rates 2026")})
+        assert not session.permissions.granted("network", "rates 2026")
+
+        second = await engine.execute_run(new_run().id, session)
+
+        assert second.status == WorkflowStatus.PAUSED
+        assert consents[-1] == frozenset()
+    finally:
+        session_manager.drop(session.id)
+
+
+async def test_a_turn_consent_permits_only_that_subject_and_never_overrides_deny(session) -> None:
+    from src.core.agent.orchestrator import RunState, orchestrator
+
+    session.permissions.profile = "ask-always"
+    state = RunState(instruction="x", consented=frozenset({("network", "rates 2026")}))
+
+    assert await orchestrator._permit(state, session, None, "network", "rates 2026", "Search?")
+    assert not await orchestrator._permit(state, session, None, "network", "other query", "Search?")
+    assert not session.permissions.granted("network", "rates 2026")
+
+    session.permissions.profile = "custom"
+    session.permissions.set_ruling("network", "deny")
+    assert not await orchestrator._permit(state, session, None, "network", "rates 2026", "Search?")
