@@ -169,14 +169,14 @@ def test_mcp_evidence_analysis_workflow_submit_and_resources(tmp_path: Path, mon
         sess.set_data_mode("hybrid")
 
         state = AnalyticalState()
-        claim_node = state.evidence.add_node("claim", "Clicks reached 30 total")
+        claim_node = state.evidence.add_node("claim", "Clicks reached secret-metric-847293 total")
         chart_node = state.evidence.add_node("chart", "Daily clicks chart")
         state.evidence.add_edge(claim_node, chart_node, "supports")
-        hyp_id = state.hypotheses.add("primary", "Traffic grew to 30 clicks")
+        hyp_id = state.hypotheses.add("primary", "Traffic grew to secret-metric-847293")
         state.hypotheses.set_status(hyp_id, "supported")
         state.hypotheses.record_evidence(hyp_id, claim_node, supports=True)
         state.validations.append({"name": "non_negative", "passed": True, "detail": "min=10"})
-        state.confidence = {"score": 0.9, "reason": "All 30 clicks verified"}
+        state.confidence = {"score": 0.9, "reason": "All 847293 clicks verified"}
 
         msg_id = db_mgr.append_chat_message(sess.id, "assistant", "Completed check")
         db_mgr.save_evidence_graph(sess.id, msg_id, state.evidence.to_dict())
@@ -212,8 +212,10 @@ def test_mcp_evidence_analysis_workflow_submit_and_resources(tmp_path: Path, mon
         redacted_ev = json.loads(redacted_ev_res["result"]["content"][0]["text"])
         assert redacted_ev["redacted"] is True
         redacted_wire = json.dumps(redacted_ev)
-        assert "30" not in redacted_wire
+        assert "secret-metric-847293" not in redacted_wire
         assert "secret-campaign" not in redacted_wire
+        assert redacted_ev["nodes"][0]["label"] == "[claim redacted]"
+        assert "statement" not in redacted_ev["hypotheses"][0]
         assert redacted_ev["hypotheses"][0]["id"] == hyp_id
         assert redacted_ev["hypotheses"][0]["status"] == "supported"
 
@@ -247,8 +249,8 @@ def test_mcp_evidence_analysis_workflow_submit_and_resources(tmp_path: Path, mon
         assert evidence["node_count"] == 2
         assert evidence["truncated"] is True
         assert evidence["nodes"][0]["id"] == f"run:{msg_id}:{claim_node}"
-        assert evidence["nodes"][0]["label"] == "Clicks reached 30 total"
-        assert evidence["hypotheses"][0]["statement"] == "Traffic grew to 30 clicks"
+        assert evidence["nodes"][0]["label"] == "Clicks reached secret-metric-847293 total"
+        assert evidence["hypotheses"][0]["statement"] == "Traffic grew to secret-metric-847293"
 
         # Submit opt-in workflow synchronously (without caller event loop) and confirm execution advances off pending.
         submit_res = server.handle_request(
