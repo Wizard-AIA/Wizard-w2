@@ -69,6 +69,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **SQL panel showed no rows.** `/api/workflows/sql` applied model redaction to
+  the result it returned to you, so a data-private session saw an empty table.
+  Rows are now returned to the caller; results headed to a model stay redacted.
 - **Security and isolation hardening**: Stripped backend environment secrets
   from `HostSession` child processes, signalled `interrupt()` when a runtime
   daemon execution times out, closed `CodeGuard` AST denylist gaps (`pathlib`,

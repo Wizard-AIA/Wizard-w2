@@ -170,8 +170,9 @@ def run_read_only_sql(
     connection_id: str | None = None,
     limit: int = 1000,
     save_as: str | None = None,
+    include_preview_rows: bool = False,
 ) -> SQLQueryResult:
-    """Runs a validated read-only SQL query against a connector or local session tables."""
+    """Runs validated read-only SQL; preview rows are opt-in for user-facing callers."""
     validated = validate_read_only_sql(query)
     safe_limit = max(1, min(int(limit), 50_000))
 
@@ -219,7 +220,7 @@ def run_read_only_sql(
 
     redact = should_redact(session.data_mode, session.data_policy, session.models.manager_provider or "ollama")
     cols = [str(c) for c in df.columns]
-    rows = [] if redact else df.head(20).to_dict(orient="records")
+    rows = df.head(20).to_dict(orient="records") if include_preview_rows or not redact else []
     summary = f"SQL ({source}) returned {len(df)} row(s) x {len(cols)} column(s): {', '.join(cols[:12])}" + (
         " [truncated]" if truncated else ""
     )

@@ -1,0 +1,48 @@
+"""SQL preview rows belong in the authenticated UI response, not model results."""
+
+from __future__ import annotations
+
+import pandas as pd
+from fastapi.testclient import TestClient
+
+from src.api.api import app
+from src.core.session import session_manager
+from src.core.tools.sql_tool import run_read_only_sql
+
+
+def test_workflow_sql_route_returns_preview_rows_under_schema_only(monkeypatch) -> None:
+    """The API caller needs preview values even when model-bound data is redacted."""
+    monkeypatch.setattr("src.core.tools.sql_tool.should_redact", lambda *_args, **_kwargs: True)
+    with TestClient(app) as client:
+        response = client.post("/api/session")
+        headers = {"X-Session-Id": response.json()["session_id"]}
+        session = session_manager.get(headers["X-Session-Id"])
+        assert session is not None
+        try:
+            session.add_dataset("sales.csv", pd.DataFrame({"region": ["North"], "revenue": [125]}))
+
+            result = client.post(
+                "/api/workflows/sql",
+                headers=headers,
+                json={"query": "SELECT region, revenue FROM df"},
+            )
+
+            assert result.status_code == 200, result.text
+            assert result.json()["rows"] == [{"region": "North", "revenue": 125}]
+        finally:
+            session_manager.drop(session.id)
+
+
+def test_sql_helper_keeps_model_facing_results_redacted_by_default(monkeypatch) -> None:
+    """Non-UI callers retain the old safe default unless they opt into previews."""
+    monkeypatch.setattr("src.core.tools.sql_tool.should_redact", lambda *_args, **_kwargs: True)
+    session = session_manager.create()
+    try:
+        session.add_dataset("sales.csv", pd.DataFrame({"region": ["North"], "revenue": [125]}))
+
+        result = run_read_only_sql(session=session, query="SELECT region, revenue FROM df")
+
+        assert result.row_count == 1
+        assert result.rows == []
+    finally:
+        session_manager.drop(session.id)

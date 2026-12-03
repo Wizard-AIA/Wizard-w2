@@ -54,6 +54,7 @@ async def execute_read_only_sql(
             connection_id=request.connection_id,
             limit=request.limit,
             save_as=request.save_as,
+            include_preview_rows=True,
         )
     except ReadOnlySQLError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
