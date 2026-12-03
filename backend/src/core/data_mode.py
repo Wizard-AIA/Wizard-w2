@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from src.config import settings
-from src.providers import CLOUD_PROVIDERS, LOCAL_PROVIDERS, is_cloud, is_remote_destination, label_for
+from src.providers import CLOUD_PROVIDERS, LOCAL_PROVIDERS, describe, is_cloud, is_remote_destination, label_for
 
 
 DATA_MODES: tuple[str, ...] = ("local-only", "cloud-only", "hybrid")
@@ -183,6 +183,26 @@ def should_redact(
         # wrong thing to leave lying around.
         return True
     return policy.schema_only_for(dataset, origin)
+
+
+def session_requires_redaction(session, provider: str | None) -> bool:
+    """True when prompts bound for ``provider`` must omit cell values across all loaded sources.
+
+    ``provider`` is a role's assignment and may be empty, which means the
+    configured default; that default can be a cloud one.
+    """
+    resolved = settings.resolve_provider(provider)
+    descriptor = describe(resolved)
+    style = descriptor.api_style if descriptor else "openai"
+    base_url = (
+        settings.provider_root_url(resolved) if style == "ollama" else settings.provider_openai_base_url(resolved)
+    )
+    if not session.datasets:
+        return should_redact(session.data_mode, session.data_policy, resolved, base_url=base_url)
+    return any(
+        should_redact(session.data_mode, session.data_policy, resolved, handle.name, handle.origin, base_url=base_url)
+        for handle in session.datasets.values()
+    )
 
 
 def describe_mode(mode: str) -> str:

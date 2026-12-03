@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from src.config import settings
 from src.core.connectors.registry import build as build_connector
 from src.core.connectors.store import connection_store
-from src.core.data_mode import should_redact
+from src.core.data_mode import session_requires_redaction, should_redact
 from src.core.tools.catalog import CatalogEngine
 from src.utils.logging import logger
 
@@ -218,7 +219,12 @@ def run_read_only_sql(
         )
         table_key = next((k for k, v in session.datasets.items() if v.df is df), None)
 
-    redact = should_redact(session.data_mode, session.data_policy, session.models.manager_provider or "ollama")
+    provider = session.models.manager_provider
+    redact = session_requires_redaction(session, provider)
+    if connection_id:
+        # Rows from a connection belong to no loaded dataset, so the session's
+        # own policy applies whatever the loaded files are set to.
+        redact = redact or should_redact(session.data_mode, session.data_policy, settings.resolve_provider(provider))
     cols = [str(c) for c in df.columns]
     rows = df.head(20).to_dict(orient="records") if include_preview_rows or not redact else []
     summary = f"SQL ({source}) returned {len(df)} row(s) x {len(cols)} column(s): {', '.join(cols[:12])}" + (

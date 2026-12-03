@@ -94,7 +94,7 @@ from src.core.analysis.runs import ExecutedStep, capture, dataset_files_from_ses
 from src.core.analysis.state import AnalyticalState
 from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
-from src.core.data_mode import should_redact, tool_allowed, tool_refusal
+from src.core.data_mode import session_requires_redaction, tool_allowed, tool_refusal
 from src.core.execution import ExecutionResult
 from src.core.execution_output import model_safe_execution_output
 from src.core.feedback_store import FeedbackStore
@@ -355,28 +355,7 @@ class AnalysisOrchestrator:
 
     @staticmethod
     def _session_requires_redaction(session: Session, provider: str | None) -> bool:
-        """True when prompts bound for *provider* must omit cell values across all loaded sources."""
-        from src.providers import describe
-
-        resolved = settings.resolve_provider(provider)
-        descriptor = describe(resolved)
-        style = descriptor.api_style if descriptor else "openai"
-        base_url = (
-            settings.provider_root_url(resolved) if style == "ollama" else settings.provider_openai_base_url(resolved)
-        )
-        if not session.datasets:
-            return should_redact(session.data_mode, session.data_policy, resolved, base_url=base_url)
-        return any(
-            should_redact(
-                session.data_mode,
-                session.data_policy,
-                resolved,
-                handle.name,
-                handle.origin,
-                base_url=base_url,
-            )
-            for handle in session.datasets.values()
-        )
+        return session_requires_redaction(session, provider)
 
     @staticmethod
     def _budget(state: RunState, session: Session, purpose: str, prompt: str, role: LLMRole) -> int:
