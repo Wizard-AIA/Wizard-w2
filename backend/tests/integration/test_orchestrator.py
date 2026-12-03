@@ -17,7 +17,6 @@ from src.core.agent.orchestrator import AnalysisOrchestrator, orchestrator
 from src.core.agent.routing import PlanPolicy, TurnContext, Workflow, route_turn
 from src.core.database import db_mgr
 from src.core.llm.provider import LLMUnavailableError
-from src.core.semantic_cache import semantic_cache
 from src.core.session import Session
 
 
@@ -406,11 +405,12 @@ async def test_successful_run_is_cached(loaded_session: Session, stub_llm) -> No
         session=loaded_session, instruction="minimum of column A", mode="fast", emitter=EventCollector()
     )
 
-    cached = semantic_cache.lookup(
-        "minimum of column A", ["A", "B", "C"], scope=orchestrator._cache_scope(loaded_session)
-    )
-    assert cached is not None
-    assert "min" in cached
+    cached = [
+        entry
+        for entry in db_mgr.get_cache_entries()
+        if entry["query"] == "minimum of column A" and "min" in entry["code"]
+    ]
+    assert cached
 
 
 async def test_retries_are_bounded(loaded_session: Session, stub_llm) -> None:

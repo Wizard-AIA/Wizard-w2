@@ -742,12 +742,12 @@ class DatabaseManager:
         query: str,
         columns: list[str],
         code: str,
-        embedding: np.ndarray,
+        embedding: np.ndarray | None = None,
         *,
         encoder_id: str = "",
     ):
         try:
-            normalized = query.strip().lower()
+            normalized = query.strip()
             schema_hash = self._schema_hash(columns)
             with self._write() as conn:
                 cursor = conn.execute(
@@ -758,12 +758,12 @@ class DatabaseManager:
                         schema_hash,
                         json.dumps(columns),
                         code,
-                        self._serialize_vector(embedding),
+                        None if embedding is None else self._serialize_vector(embedding),
                         encoder_id,
                     ),
                 )
                 rowid = int(cursor.lastrowid or 0)
-                if rowid:
+                if rowid and embedding is not None:
                     self._upsert_vec_row(
                         conn,
                         "vec_semantic_cache",

@@ -650,7 +650,6 @@ class Settings(BaseSettings):
     #: Cross-encoder reranking is optional because it increases local memory and
     #: startup cost. Retrieval metadata always reports whether it ran.
     RAG_RERANK_ENABLED: bool = False
-    SEMANTIC_CACHE_THRESHOLD: float = 0.92
     TRAJECTORY_MIN_SIMILARITY: float = 0.90
 
     # Queue / cache backends. Redis is entirely optional: when REDIS_URL is empty

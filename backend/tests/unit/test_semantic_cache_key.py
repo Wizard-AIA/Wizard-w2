@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from src.core.database import SEMANTIC_CACHE_TABLE, DatabaseManager, db_mgr
-from src.core.semantic_cache import semantic_cache
+from src.core.semantic_cache import SemanticCache, semantic_cache
 
 
 def _entries_for(query: str) -> list[dict]:
@@ -34,6 +36,97 @@ def test_storing_the_same_entry_again_replaces_it() -> None:
 
     entries = _entries_for("row count")
     assert [entry["code"] for entry in entries] == ["print(2)"]
+
+
+@pytest.mark.parametrize(
+    ("stored_question", "new_question"),
+    [
+        ("total revenue 2025", "total revenue 2026"),
+        ("top 5 products", "bottom 5 products"),
+        ("include refunds in revenue", "exclude refunds from revenue"),
+    ],
+)
+def test_near_duplicate_questions_never_reuse_each_others_code(stored_question: str, new_question: str) -> None:
+    cache = SemanticCache()
+    columns = ["revenue", "year", "refund"]
+    cache.add(stored_question, columns, "print('wrong question')", scope="fixed-scope")
+    assert cache.lookup(new_question, columns, scope="fixed-scope") is None
+
+
+def test_exact_lookup_survives_persistence() -> None:
+    from src.core.infra.cache import get_cache
+
+    cache = SemanticCache()
+    cache.add("  Rows where code = 'AB' ", ["code"], "print('AB')", scope="same")
+    # Clear the hot layer to exercise the SQLite lookup.
+    get_cache().clear()
+
+    assert cache.lookup("Rows where code = 'AB'", ["code"], scope="same") == "print('AB')"
+    # Case can be data: a different filter value is a different question.
+    get_cache().clear()
+    assert cache.lookup("Rows where code = 'ab'", ["code"], scope="same") is None
+
+
+def test_cache_scope_follows_the_conversation_and_documents(loaded_session) -> None:
+    from src.core.agent.orchestrator import AnalysisOrchestrator, RunState
+    from src.core.ingest.documents import ContextDocument
+
+    def scope() -> str:
+        return AnalysisOrchestrator._cache_scope(loaded_session, state=RunState(instruction="and by region?"))
+
+    loaded_session.append_message("user", "and by region?")
+    fresh = scope()
+
+    # Asking it again, or the answer landing in history, is still the same question.
+    loaded_session.append_message("assistant", "done")
+    loaded_session.append_message("user", "and by region?")
+    assert scope() == fresh
+
+    loaded_session.append_message("user", "total refunds")
+    after_another_question = scope()
+    assert after_another_question != fresh
+
+    loaded_session.documents["glossary.md"] = ContextDocument(name="glossary.md", text="net = gross - refunds")
+    assert scope() != after_another_question
+
+
+def test_cache_scope_changes_when_data_model_or_data_mode_changes(loaded_session) -> None:
+    from src.core.agent.orchestrator import AnalysisOrchestrator, RunState
+
+    state = RunState(instruction="sum revenue", mode="fast", manager_model="manager-a")
+    baseline = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+
+    # Same columns, replaced content must produce a distinct cache identity.
+    original_value = loaded_session.df.iloc[0, 0]
+    loaded_session.df.iloc[0, 0] = original_value + 1
+    replaced_data = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+    assert replaced_data != baseline
+
+    loaded_session.df.iloc[0, 0] = original_value
+    loaded_session.models.worker = "worker-b"
+    switched_model = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+    assert switched_model != baseline
+
+    loaded_session.models.worker = None
+    loaded_session.models.worker_provider = "openai"
+    switched_provider = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+    assert switched_provider != baseline
+
+    loaded_session.models.worker_provider = None
+    state.mode = "deep"
+    switched_mode = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+    assert switched_mode != baseline
+
+    from src.core.agent.routing import Complexity, Intent, Route, Workflow
+
+    deep_route = Route(Intent.INVESTIGATION, Workflow.AGENTIC, Complexity.MODERATE, deep=True)
+    deeper_scope = AnalysisOrchestrator._cache_scope(loaded_session, deep_route, state)
+    assert deeper_scope != switched_mode
+
+    state.mode = "fast"
+    loaded_session.set_data_mode("local-only")
+    switched_data_mode = AnalysisOrchestrator._cache_scope(loaded_session, state=state)
+    assert switched_data_mode != baseline
 
 
 def _old_database() -> sqlite3.Connection:

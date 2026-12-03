@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import posixpath
 import re
 import time
@@ -197,6 +198,7 @@ class RunState:
     failed_code: str = ""
     failed_error: str = ""
     from_cache: bool = False
+    cache_scope: str = ""
     warnings: list[str] = field(default_factory=list)
     pending_approval: dict[str, Any] | None = None
     #: Whether the caller can carry a consent question back to a human. False for
@@ -1048,21 +1050,54 @@ class AnalysisOrchestrator:
     # Orientation: the opening plan
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _cache_scope(session: Session, route: Route | None = None) -> str:
+    def _cache_scope(session: Session, route: Route | None = None, state: RunState | None = None) -> str:
         """Identity dimensions that must never share a generated-code cache.
 
-        The scope intentionally contains hashes and policy booleans only. It
-        prevents a code path selected under one dataset version or cloud
-        redaction policy from becoming a cache hit under another.
+        The scope contains answer-affecting configuration, never credentials.
+        This keeps code generated for another dataset, model/provider, run mode,
+        or redaction policy from becoming a cache hit.
         """
         handle = session.active_handle
         dataset_hash = handle.content_hash if handle is not None else "no-dataset"
-        policy = handle and session.data_policy.schema_only_for(handle.name, handle.origin)
+        models = session.models
+        manager_provider = settings.resolve_provider(models.manager_provider)
+        worker_provider = settings.resolve_provider(models.worker_provider)
+        vision_provider = settings.resolve_provider(models.vision_provider)
         # One-shot answers (direct/inspect) are not verified; an investigation is.
         # Keeping them apart means a solution that was never re-derived cannot be
         # replayed as if it had been.
         family = "agentic" if route is None or route.workflow not in (Workflow.DIRECT, Workflow.INSPECT) else "direct"
-        return f"dataset={dataset_hash}|mode={session.data_mode}|schema_only={bool(policy)}|flow={family}"
+        # What else the code was written against: the reference documents, and
+        # for a follow-up ("and by region?") the questions it follows.
+        asked = state.instruction.strip() if state else ""
+        context = [
+            sorted(document.content_hash for document in session.documents.values()),
+            [
+                text
+                for message in session.history()
+                if message["role"] == "user" and (text := (message.get("content") or "").strip()) != asked
+            ],
+        ]
+        context_hash = hashlib.sha256(json.dumps(context).encode("utf-8")).hexdigest()[:16]
+
+        return "|".join(
+            (
+                f"dataset={dataset_hash}",
+                f"context={context_hash}",
+                f"data_mode={session.data_mode}",
+                f"redaction=manager:{int(AnalysisOrchestrator._redact_for(session, 'manager'))},"
+                f"worker:{int(AnalysisOrchestrator._redact_for(session, 'worker'))},"
+                f"vision:{int(AnalysisOrchestrator._redact_for(session, 'vision'))}",
+                f"flow={family}",
+                f"mode={state.mode if state else 'auto'}",
+                f"deep={int(bool(route and route.deep))}",
+                f"tier={state.task_tier.value if state else 'standard'}",
+                f"manager={state.manager_model if state and state.manager_model else models.manager or 'auto'}@{manager_provider}",
+                f"worker={models.worker or 'auto'}@{worker_provider}",
+                f"vision={models.vision or 'auto'}@{vision_provider}",
+                f"temperature={models.temperature if models.temperature is not None else 'default'}",
+            )
+        )
 
     async def _orient(
         self,
@@ -1088,8 +1123,10 @@ class AnalysisOrchestrator:
         # Skipped when the user asked to see a plan first: a cache hit would run
         # code they were promised a chance to approve.
         cached = None
+        # Taken once, so the solution is stored under the identity it was asked in.
+        state.cache_scope = self._cache_scope(session, route, state)
         if route.plan not in (PlanPolicy.GATED, PlanPolicy.ONLY):
-            cached = semantic_cache.lookup(state.instruction, columns, scope=self._cache_scope(session, route))
+            cached = semantic_cache.lookup(state.instruction, columns, scope=state.cache_scope)
         if cached:
             state.code = runtime_backend.rebind_workspace_paths(cached, session.id)
             state.from_cache = True
@@ -3070,7 +3107,8 @@ class AnalysisOrchestrator:
         columns = [str(c) for c in session.df.columns] if session.df is not None else []
 
         if state.code and not state.error and not state.blocked and self._last_code_ran_ok(state):
-            semantic_cache.add(state.instruction, columns, state.code, scope=self._cache_scope(session, state.route))
+            scope = state.cache_scope or self._cache_scope(session, state.route, state)
+            semantic_cache.add(state.instruction, columns, state.code, scope=scope)
 
             if state.retries_total > 0 and state.failed_code:
                 try:

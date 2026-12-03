@@ -349,14 +349,9 @@ async def test_deployment_wide_approval_gates_analysis_but_not_conversation_or_s
     assert schema.status == "completed"
 
 
-async def test_a_cached_solution_does_not_skip_a_plan_the_user_must_approve(loaded_session: Session, llm) -> None:
+async def test_a_solution_does_not_skip_a_plan_the_user_must_approve(loaded_session: Session, llm) -> None:
     llm([CODE, "The total is 15.", PLAN])
     await turn(loaded_session, "calculate the total of column A")
-    assert semantic_cache.lookup(
-        "calculate the total of column A",
-        ["A", "B", "C"],
-        scope=orchestrator._cache_scope(loaded_session, _direct_route()),
-    )
 
     gated, _ = await turn(loaded_session, "calculate the total of column A", mode="planning")
     assert gated.status == "awaiting_approval"

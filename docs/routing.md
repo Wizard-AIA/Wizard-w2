@@ -122,10 +122,13 @@ against that question, not against the words "go ahead". Adding, switching or
 removing a dataset resets the task. A cancelled turn does not clear the chart
 from the turn before it.
 
-The semantic cache stores a solution only from a turn that produced code and did
-not fail, and its key includes the flow (`direct` or `agentic`). Working memory
-learns only from a turn that produced code. A greeting is never cached and never
-taught to anything.
+The answer cache stores a solution only from a turn that produced code and did
+not fail. It serves exact question repeats (case included; only leading and
+trailing whitespace is ignored) for the same dataset content, columns, workflow,
+run mode/depth, selected models and providers, data mode, redaction scope,
+reference documents and preceding questions. Similar questions never reuse cached
+code. Working memory learns only from a turn that produced code. A greeting is
+never cached and never taught to anything.
 
 ## Frames
 

@@ -76,6 +76,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **The answer cache reused code for questions that were only similar.** "Total revenue 2025" could return the code written for 2026, and "top 5" the code for "bottom 5". Code is now reused only for the same question (case included) on the same data, models, providers, mode, data mode, redaction policy, reference documents and preceding questions. `SEMANTIC_CACHE_THRESHOLD` is removed and ignored if still set.
 - `/health`, `/health/ready`, `/api/config` and `/api/sandbox/variables` reported `sandbox_available: false` and "development host subprocess" whenever Docker was not in use, including on a Linux host enforcing Landlock and seccomp. They now report what actually confines generated code, with a new `sandbox_mechanism` field (`docker`, `landlock+seccomp`, `sandbox-exec`, `unconfined`, `refused`, or the Windows mechanism). Windows is still `sandbox_available: false` because it does not restrict reads. Production readiness still requires Docker. The web UI labels follow the same field.
 - **Local embeddings were never used when remote embeddings were off.** A model on
   this machine is now used. Without any model, retrieval ranks by BM25 instead of
