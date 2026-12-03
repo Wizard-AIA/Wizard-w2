@@ -11,14 +11,53 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
+import os
 import sys
+import threading
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Literal
 
-from src.core.database import db_mgr
-from src.core.session import Session, session_manager
-from src.core.workflows import build_autonomous_dag, workflow_engine
-from src.version import APP_VERSION
+import structlog
+
+
+def _configure_stderr_logging() -> None:
+    """Routes all stdlib/structlog output to stderr so stdout stays pure JSON-RPC."""
+    logging.basicConfig(format="%(message)s", stream=sys.stderr, level=logging.INFO, force=True)
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler):
+            handler.setStream(sys.stderr)
+    prod = os.environ.get("ENV", "").strip().lower() == "prod"
+    structlog.configure(
+        processors=[
+            structlog.stdlib.filter_by_level,
+            structlog.stdlib.add_logger_name,
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.PositionalArgumentsFormatter(),
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.processors.JSONRenderer() if prod or not sys.stderr.isatty() else structlog.dev.ConsoleRenderer(),
+        ],
+        context_class=dict,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        cache_logger_on_first_use=True,
+    )
+
+
+_PROTOCOL_STDOUT: BinaryIO | None = None
+
+if __name__ == "__main__":
+    # Reserve real stdout for JSON-RPC and route everything else (including import-time logs) to stderr.
+    _PROTOCOL_STDOUT = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    sys.stdout = sys.stderr
+    _configure_stderr_logging()
+
+from src.core.database import db_mgr  # noqa: E402
+from src.core.session import Session, session_manager  # noqa: E402
+from src.core.workflows import build_autonomous_dag, workflow_engine  # noqa: E402
+from src.version import APP_VERSION  # noqa: E402
 
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -87,6 +126,61 @@ class WizardStdioMcpServer:
     def __init__(self, policy: McpDisclosurePolicy) -> None:
         self.policy = policy
         self._submitted_runs: set[str] = set()
+        self._loop_lock = threading.Lock()
+        self._bg_loop: asyncio.AbstractEventLoop | None = None
+        self._bg_thread: threading.Thread | None = None
+
+    def _ensure_background_loop(self) -> asyncio.AbstractEventLoop:
+        with self._loop_lock:
+            if self._bg_loop is not None and self._bg_loop.is_running():
+                return self._bg_loop
+            ready = threading.Event()
+            holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+            def _runner() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                holder["loop"] = loop
+                loop.call_soon(ready.set)
+                try:
+                    loop.run_forever()
+                finally:
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    loop.close()
+
+            thread = threading.Thread(target=_runner, name="wizard-mcp-loop", daemon=True)
+            thread.start()
+            ready.wait(timeout=5.0)
+            self._bg_loop = holder["loop"]
+            self._bg_thread = thread
+            return self._bg_loop
+
+    def close(self) -> None:
+        """Stops the background workflow loop if one was started."""
+        with self._loop_lock:
+            loop = self._bg_loop
+            thread = self._bg_thread
+            self._bg_loop = None
+            self._bg_thread = None
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+    def _schedule_workflow(self, run_id: str, session: Session) -> None:
+        try:
+            running = asyncio.get_running_loop()
+            if running.is_running():
+                workflow_engine.start_background(run_id, session)
+                return
+        except RuntimeError:
+            pass
+        bg_loop = self._ensure_background_loop()
+        bg_loop.call_soon_threadsafe(workflow_engine.start_background, run_id, session)
 
     # ------------------------------------------------------------------ #
     # Tool / Resource Metadata
@@ -260,26 +354,74 @@ class WizardStdioMcpServer:
             )
             trimmed_nodes = []
             for node in nodes[:bounded_nodes]:
-                item = {
+                kind = str(node.get("kind") or "evidence")
+                item: dict[str, Any] = {
                     "id": f"run:{msg_id}:{node.get('id', '')}",
                     "kind": node.get("kind"),
-                    "label": _cap(node.get("label"), 160),
+                    "label": f"[{kind} redacted]" if redact else _cap(node.get("label"), 160),
                 }
                 if not redact and node.get("data"):
                     item["data"] = {str(k): _cap(v, 160) for k, v in list((node.get("data") or {}).items())[:6]}
                 trimmed_nodes.append(item)
 
             analysis = run_data.get("analysis") or {}
+            raw_hypotheses = analysis.get("hypotheses")
+            hyp_list = (
+                raw_hypotheses
+                if isinstance(raw_hypotheses, list)
+                else list((raw_hypotheses or {}).get("items") or [])
+                if isinstance(raw_hypotheses, dict)
+                else []
+            )
+            raw_validations = analysis.get("validations") or []
+            raw_confidence = analysis.get("confidence") or {}
+            raw_manifest = run_data.get("dataset_manifest") or []
+
+            if redact:
+                validations_out = [
+                    {"name": _cap(v.get("name"), 80), "passed": v.get("passed")}
+                    for v in raw_validations
+                    if isinstance(v, dict)
+                ]
+                hypotheses_out = [
+                    {
+                        "id": h.get("id"),
+                        "kind": h.get("kind"),
+                        "status": h.get("status"),
+                        "evidence_for": [f"run:{msg_id}:{eid}" for eid in (h.get("evidence_for") or [])],
+                        "evidence_against": [f"run:{msg_id}:{eid}" for eid in (h.get("evidence_against") or [])],
+                    }
+                    for h in hyp_list
+                    if isinstance(h, dict)
+                ]
+                confidence_out = (
+                    {k: v for k, v in raw_confidence.items() if k in {"score", "level", "overall"}}
+                    if isinstance(raw_confidence, dict)
+                    else {}
+                )
+                manifest_out = [
+                    {k: m.get(k) for k in ("name", "generation", "generation_id", "rows", "columns") if k in m}
+                    for m in raw_manifest
+                    if isinstance(m, dict)
+                ]
+                instruction_out = "[redacted]" if run_data.get("instruction") else ""
+            else:
+                validations_out = raw_validations
+                hypotheses_out = hyp_list
+                confidence_out = raw_confidence
+                manifest_out = raw_manifest
+                instruction_out = _cap(run_data.get("instruction"), 240)
+
             return {
                 "session_id": session.id,
                 "run_id": run_key,
                 "kind": "analysis_run",
                 "redacted": redact,
-                "instruction": _cap(run_data.get("instruction"), 240),
-                "dataset_manifest": run_data.get("dataset_manifest") or [],
-                "validations": analysis.get("validations") or [],
-                "hypotheses": (analysis.get("hypotheses") or {}).get("items") or [],
-                "confidence": analysis.get("confidence") or {},
+                "instruction": instruction_out,
+                "dataset_manifest": manifest_out,
+                "validations": validations_out,
+                "hypotheses": hypotheses_out,
+                "confidence": confidence_out,
                 "node_count": len(nodes),
                 "truncated": len(nodes) > bounded_nodes,
                 "nodes": trimmed_nodes,
@@ -297,7 +439,7 @@ class WizardStdioMcpServer:
                 "name": _cap(n.get("name"), 120),
                 "action": n.get("action"),
                 "status": n.get("status"),
-                "error": _cap(n.get("error"), 200) if n.get("error") else None,
+                "error": ("[error redacted]" if redact else _cap(n.get("error"), 200)) if n.get("error") else None,
             }
             for n in raw_nodes[:bounded_nodes]
         ]
@@ -306,7 +448,7 @@ class WizardStdioMcpServer:
             "run_id": wf.id,
             "kind": "workflow_run",
             "redacted": redact,
-            "goal": _cap(wf.goal, 240),
+            "goal": "[redacted]" if redact and wf.goal else _cap(wf.goal, 240),
             "status": wf.status.value,
             "data_mode": wf.data_mode,
             "node_count": len(raw_nodes),
@@ -322,14 +464,16 @@ class WizardStdioMcpServer:
         wf = workflow_engine.get_run(run_id)
         if wf is None or wf.session_id != session.id:
             raise LookupError(f"Workflow run '{run_id}' not found in session '{session_id}'.")
+        redact = self.policy.should_redact(session)
         return {
             "run_id": wf.id,
             "session_id": wf.session_id,
             "name": wf.name,
-            "goal": _cap(wf.goal, 240),
+            "redacted": redact,
+            "goal": "[redacted]" if redact and wf.goal else _cap(wf.goal, 240),
             "status": wf.status.value,
             "data_mode": wf.data_mode,
-            "error": _cap(wf.error, 240) if wf.error else None,
+            "error": ("[error redacted]" if redact else _cap(wf.error, 240)) if wf.error else None,
             "nodes": {
                 nid: {"name": node.name, "action": node.action, "status": node.status.value}
                 for nid, node in wf.dag.nodes.items()
@@ -354,12 +498,7 @@ class WizardStdioMcpServer:
         dag = build_autonomous_dag(goal, require_approval=require_approval)
         run = workflow_engine.create_run(session, name=name or "MCP Workflow", goal=goal, dag=dag)
         self._submitted_runs.add(run.id)
-        try:
-            loop = asyncio.get_running_loop()
-            if loop.is_running():
-                workflow_engine.start_background(run.id, session)
-        except RuntimeError:
-            pass
+        self._schedule_workflow(run.id, session)
         return {
             "run_id": run.id,
             "session_id": session.id,
@@ -477,39 +616,42 @@ class WizardStdioMcpServer:
     # Stdio Loop (Supports newline-delimited & Content-Length framing)
     # ------------------------------------------------------------------ #
     def serve_streams(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
-        while True:
-            raw_line = stdin.readline()
-            if not raw_line:
-                break
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-
-            if stripped.lower().startswith(b"content-length:"):
-                length = int(stripped.split(b":", 1)[1].strip())
-                # Consume remaining header lines until blank line.
-                while True:
-                    hdr = stdin.readline()
-                    if not hdr or hdr in (b"\r\n", b"\n"):
-                        break
-                body = stdin.read(length)
-                if not body:
+        try:
+            while True:
+                raw_line = stdin.readline()
+                if not raw_line:
                     break
-                framed = True
-            else:
-                body = stripped
-                framed = False
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
 
-            try:
-                msg = json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
-                self._write_response(stdout, err, framed=framed)
-                continue
+                if stripped.lower().startswith(b"content-length:"):
+                    length = int(stripped.split(b":", 1)[1].strip())
+                    # Consume remaining header lines until blank line.
+                    while True:
+                        hdr = stdin.readline()
+                        if not hdr or hdr in (b"\r\n", b"\n"):
+                            break
+                    body = stdin.read(length)
+                    if not body:
+                        break
+                    framed = True
+                else:
+                    body = stripped
+                    framed = False
 
-            reply = self.handle_request(msg)
-            if reply is not None:
-                self._write_response(stdout, reply, framed=framed)
+                try:
+                    msg = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+                    self._write_response(stdout, err, framed=framed)
+                    continue
+
+                reply = self.handle_request(msg)
+                if reply is not None:
+                    self._write_response(stdout, reply, framed=framed)
+        finally:
+            self.close()
 
     @staticmethod
     def _write_response(stdout: BinaryIO, payload: dict[str, Any], *, framed: bool) -> None:
@@ -536,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         default="schema_only",
         help="Disclosure trust level for the external MCP client",
     )
+    _configure_stderr_logging()
     args = parser.parse_args(argv)
     policy = McpDisclosurePolicy(
         allowed_sessions=frozenset(s for s in args.session if s),
@@ -545,7 +688,18 @@ def main(argv: list[str] | None = None) -> int:
         destination_trust=args.disclosure,
     )
     server = WizardStdioMcpServer(policy)
-    server.serve_streams(sys.stdin.buffer, sys.stdout.buffer)
+    if _PROTOCOL_STDOUT is not None:
+        server.serve_streams(sys.stdin.buffer, _PROTOCOL_STDOUT)
+        _PROTOCOL_STDOUT.flush()
+    else:
+        proto_stdout: BinaryIO = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+        old_stdout = sys.stdout
+        sys.stdout = sys.stderr
+        try:
+            server.serve_streams(sys.stdin.buffer, proto_stdout)
+        finally:
+            sys.stdout = old_stdout
+            proto_stdout.close()
     return 0
 
 
