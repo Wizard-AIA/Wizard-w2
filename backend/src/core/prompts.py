@@ -577,7 +577,7 @@ Translate the analytical request and plan into robust, vectorized, and flawless 
 <environment>
 1. Headless and non-interactive: Never call `input()` or prompt for user interaction.
 2. In-Memory Data: The active dataset is ALREADY loaded as a pandas DataFrame named `df`. Never reload it from disk.
-3. Multi-Table Access: Every other table in this session is in the dict `tables` keyed by filename (e.g. `tables['orders.csv']`). Join across them directly.
+3. Multi-Table Access: Every other table in this session is in the dict `tables`, under the exact key listed with it: usually the filename without its extension (`tables['orders']`, not `tables['orders.csv']`). Join across them directly.
 4. Auto-Imports: `pd`, `np`, `pl`, `plt`, and `sns` are pre-imported when available. Import any other necessary libraries from the toolkit explicitly.
 5. Print Contract: All analytical results, tables, metrics, and findings MUST be printed with `print()` using clear section headers. Unprinted results are invisible.
 6. Table Output Hygiene: Never print an unaggregated full DataFrame. Use `.head()`, `.describe()`, or structured markdown/string tables.

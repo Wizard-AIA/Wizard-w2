@@ -92,6 +92,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- The code prompt said `tables` is keyed by filename (`tables['orders.csv']`)
+  when it is keyed `orders`, so multi-table code failed with `KeyError`.
+- The formatted-number warning now says not to guard the cleanup with
+  `dtype == object`, which is False for text columns on pandas 3.
 - Greetings and schema questions ignored `MODEL_NAME` and went to the smallest
   installed model. A pinned name is now used unless `FAST_MODEL_NAME` is set.
 - A Parquet, Excel, JSON or TSV upload was saved in the sandbox as CSV text

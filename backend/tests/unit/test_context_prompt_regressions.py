@@ -40,3 +40,15 @@ def test_system_context_keeps_table_hint_out_when_no_other_tables() -> None:
     frame = pd.DataFrame({"id": [1]})
     prompt = generate_system_context(frame, tables={"active": frame}, active_table_key="active")
     assert "<loaded_tables>" not in prompt
+
+
+def test_the_code_prompt_names_tables_the_way_the_sandbox_does(session) -> None:
+    """It said `tables['orders.csv']`; the key is `orders`, so joins raised KeyError."""
+    frame = pd.DataFrame({"order_id": [1]})
+    session.add_dataset("orders.csv", frame)
+
+    prompt = create_prompt("join the tables", frame, session_id=session.id)
+
+    assert "tables['orders']" in prompt
+    assert "keyed by filename" not in prompt
+    assert list(session.tables) == ["orders"]

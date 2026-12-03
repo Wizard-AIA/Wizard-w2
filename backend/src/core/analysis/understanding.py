@@ -351,7 +351,8 @@ def render(profile: dict[str, Any]) -> str:
             lines.append(
                 f"- `{column}` is text, and {entry['formatted_ratio']:.0%} of it is formatted numbers "
                 f"like `{entry['formatted_shape']}`. `pd.to_numeric(errors='coerce')` alone makes those missing: "
-                "remove currency symbols, thousands separators and `%` before converting."
+                "remove currency symbols, thousands separators and `%` before converting. Do it for every row "
+                "with `.astype(str)`; a `dtype == object` check can be False for a text column."
             )
             continue
         lines.append(
