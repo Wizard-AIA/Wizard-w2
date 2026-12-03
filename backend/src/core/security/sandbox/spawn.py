@@ -35,6 +35,14 @@ class SandboxUnavailableError(RuntimeError):
     """Raised under ``HOST_SANDBOX=require`` when the policy cannot be applied."""
 
 
+def unavailable_message(gaps: str) -> str:
+    """What a user who asked for a boundary is told when there is none."""
+    return (
+        f"HOST_SANDBOX=require, but this host cannot enforce {gaps}. "
+        "Use EXECUTION_BACKEND=docker, or set HOST_SANDBOX=best-effort to run without it."
+    )
+
+
 @dataclass
 class SpawnPlan:
     argv: list[str]
@@ -87,10 +95,15 @@ def plan_spawn(policy: SandboxPolicy, argv: list[str], workspace: Path) -> Spawn
         return SpawnPlan(argv=argv, mechanism="none")
 
     capability = detect()
+    # Each required boundary by name. "Anything at all is supported" once let
+    # `require` run unconfined because a process ceiling was available.
+    missing = capability.missing(policy.required_features(capability.platform))
+    if policy.required and missing:
+        raise SandboxUnavailableError(
+            unavailable_message("; ".join(f"{feature.key} ({feature.detail})" for feature in missing))
+        )
     if not capability.any_supported:
         message = f"No OS sandbox is available here: {capability.features[0].detail}"
-        if policy.required:
-            raise SandboxUnavailableError(message)
         logger.warning("Host sandbox unavailable; running without OS containment", detail=message)
         return SpawnPlan(argv=argv, env=policy.cache_environment(), mechanism="none")
 
@@ -114,4 +127,4 @@ def plan_spawn(policy: SandboxPolicy, argv: list[str], workspace: Path) -> Spawn
     return plan
 
 
-__all__ = ["SandboxUnavailableError", "SpawnPlan", "plan_spawn"]
+__all__ = ["SandboxUnavailableError", "SpawnPlan", "plan_spawn", "unavailable_message"]

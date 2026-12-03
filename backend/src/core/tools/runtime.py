@@ -115,7 +115,8 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
         from src.utils.logging import logger
 
         if settings.HOST_SANDBOX == "require":
-            raise DaemonUnavailableError("Host sandbox is required (HOST_SANDBOX=require) but runtime failed to start.")
+            reason = host_runtime_pool.start_errors.get(session_id, "the runtime failed to start")
+            raise DaemonUnavailableError(f"Code was not run (HOST_SANDBOX=require): {reason}")
         logger.warning("Host runtime unavailable; falling back to in-process execution", session=session_id)
         return None
 

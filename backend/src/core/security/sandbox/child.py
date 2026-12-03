@@ -415,7 +415,7 @@ def seal_network(policy: dict) -> dict:
         return {"network": _feature(*_seccomp_deny_inet())}
     if sys.platform == "darwin":
         if policy.get("macos_sandbox_exec", True):
-            return {"network": _feature(True, "sandbox-exec denies all but loopback")}
+            return {"network": _feature(True, "sandbox-exec denies every outbound connection")}
         return {"network": _feature(False, "sandbox-exec was not applied by the parent")}
     return {
         "network": _feature(

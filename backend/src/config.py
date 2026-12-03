@@ -348,8 +348,8 @@ class Settings(BaseSettings):
     # boundary should not be given a subprocess that merely looks like one.
     # ------------------------------------------------------------------ #
     HOST_SANDBOX: Literal["off", "best-effort", "require"] = "best-effort"
-    #: Outbound network for generated code. Loopback is always permitted -- the
-    #: daemon protocol is a loopback socket -- so this governs everything else.
+    #: Connections generated code may open. ``deny`` includes loopback; the
+    #: daemon protocol only needs the child to accept one.
     HOST_SANDBOX_NETWORK: Literal["deny", "allow"] = "deny"
 
     # Sandbox

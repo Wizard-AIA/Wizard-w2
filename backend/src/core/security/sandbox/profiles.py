@@ -17,6 +17,17 @@ def _sbpl_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _spellings(root: str) -> tuple[str, ...]:
+    """A root as given and, where a symlink is involved, as the kernel sees it.
+
+    SBPL matches the resolved path, and on macOS ``/tmp`` and ``/var`` are
+    symlinks into ``/private``: a workspace under either would otherwise not be
+    writable at all.
+    """
+    resolved = os.path.realpath(root)
+    return (root,) if resolved == root or not os.path.exists(root) else (root, resolved)
+
+
 def sbpl_profile(policy: SandboxPolicy) -> str:
     """A ``sandbox-exec`` profile denying everything the policy does not grant.
 
@@ -24,8 +35,8 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
     and subtracts is the shape that quietly stops containing anything the day a
     new capability is added to the OS.
 
-    Loopback is granted explicitly because the daemon protocol is a loopback
-    socket; that is the one hole, and it is stated rather than implied.
+    Accepting on loopback is granted explicitly because the daemon protocol is a
+    loopback socket; that is the one hole, and it is stated rather than implied.
     """
     lines = [
         "(version 1)",
@@ -33,41 +44,51 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
         "(allow process-exec)",
         "(allow process-fork)",
         "(allow sysctl-read)",
-        "(allow mach-lookup)",
+        # One named service, for user and group lookups (`pwd`, `getpass`).
+        # A blanket `mach-lookup` reaches securityd, so sandboxed code could ask
+        # for keychain items, and every other service on the machine.
+        '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
         "(allow signal (target self))",
         "(allow file-read-metadata)",
         "(allow ipc-posix-shm)",
+        # The root directory entry itself, not what is under it: dyld opens "/"
+        # while loading, and without this every interpreter aborts with SIGABRT
+        # before running a line.
+        '(allow file-read* (literal "/"))',
     ]
 
-    for root in policy.readable:
-        if os.path.isfile(root):
-            lines.append(f"(allow file-read* (literal {_sbpl_string(root)}))")
-        else:
-            lines.append(f"(allow file-read* (subpath {_sbpl_string(root)}))")
-    for root in policy.writable:
-        if os.path.isfile(root):
-            lines.append(f"(allow file-read* file-write* (literal {_sbpl_string(root)}))")
-        else:
-            lines.append(f"(allow file-read* file-write* (subpath {_sbpl_string(root)}))")
+    for operations, roots in (
+        ("file-read*", policy.readable),
+        ("file-read* file-write*", policy.writable),
+    ):
+        for root in roots:
+            for path in _spellings(root):
+                matcher = "literal" if os.path.isfile(path) else "subpath"
+                lines.append(f"(allow {operations} ({matcher} {_sbpl_string(path)}))")
 
-    # Special devices and temp directories needed by Python's dyld/ctypes/locale runtime.
-    # macOS symlinks (/var -> /private/var, /tmp -> /private/tmp, /etc -> /private/etc) require
-    # both paths allowed in SBPL.
+    # Special devices and system configuration needed by Python's
+    # dyld/ctypes/locale runtime. macOS symlinks (/var -> /private/var,
+    # /etc -> /private/etc) require both paths allowed in SBPL.
+    #
+    # No grant on /tmp or /var/folders: every temporary-file variable is
+    # redirected into the workspace, and a shared temp directory is where other
+    # sessions and other programs leave readable data.
     lines.append(
         '(allow file-read* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/dtracehelper"))'
     )
     lines.append('(allow file-write-data (literal "/dev/null") (literal "/dev/zero"))')
     lines.append(
-        '(allow file-read* (subpath "/private/var") (subpath "/var") (subpath "/private/tmp") (subpath "/tmp") (subpath "/private/etc") (subpath "/etc"))'
-    )
-    lines.append(
-        '(allow file-read* file-write* (subpath "/private/tmp") (subpath "/tmp") (subpath "/private/var/tmp") (subpath "/var/tmp"))'
+        '(allow file-read* (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") '
+        '(subpath "/private/etc") (subpath "/etc"))'
     )
 
     if policy.network == "deny":
         lines.append("(deny network*)")
-        lines.append('(allow network-bind (local ip "*:*"))')
-        lines.append('(allow network-outbound (remote ip "localhost:*"))')
+        lines.append('(allow network-bind (local ip "localhost:*"))')
+        # `listen`/`accept`: the daemon is the server end of that socket and
+        # never opens one of its own. No outbound, loopback included, or the
+        # code could call Wizard's own API, a model server or a local proxy.
+        lines.append('(allow network-inbound (local ip "localhost:*"))')
     else:
         lines.append("(allow network*)")
 

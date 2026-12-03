@@ -28,6 +28,15 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   Workflows & Swarm panel in the frontend artifacts drawer.
 
 ### Security
+- **macOS: generated code was running with no OS sandbox.** The `sandbox-exec`
+  profile lacked one rule, so the interpreter aborted under it, the probe
+  reported the sandbox unsupported, and code ran unconfined, including under
+  `HOST_SANDBOX=require`, while `/api/sandbox/selftest` returned `ok: true`.
+  The profile now works, and was tightened: no outbound connections (loopback
+  included, so code cannot call Wizard's API or a local model server), no shared
+  `/tmp`, no keychain or other system services, no read access to Wizard's own
+  source and `.env` (the last also applies to Linux). `require` now refuses to run code when files or
+  network cannot be contained, and the self-test fails on any escape.
 - **Next.js 16.3.8 to 16.4.3.** 16.0.0 to 16.4.0 carry an unauthenticated remote
   code execution (GHSA-2464-fhr4-w9xw, GHSA-673q-mjm6-r5xr) and an App Router
   denial of service. `wizard start` serves the frontend on 127.0.0.1 and the app

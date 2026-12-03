@@ -92,7 +92,7 @@ def test_interpreter_roots_are_readable_but_never_writable(workspace: Path, monk
 # --------------------------------------------------------------------------- #
 # The macOS profile
 # --------------------------------------------------------------------------- #
-def test_sbpl_profile_denies_by_default_and_allows_only_loopback() -> None:
+def test_sbpl_profile_denies_by_default_and_allows_no_outbound() -> None:
     """Deny-by-default is the whole point: a profile that starts from
     `(allow default)` and subtracts stops containing anything the day the OS
     grows a capability it does not know to subtract.
@@ -105,7 +105,7 @@ def test_sbpl_profile_denies_by_default_and_allows_only_loopback() -> None:
     assert '(allow file-read* (subpath "/usr"))' in profile
     assert '(allow file-read* file-write* (subpath "/work"))' in profile
     assert "(deny network*)" in profile
-    assert '(allow network-outbound (remote ip "localhost:*"))' in profile
+    assert "network-outbound" not in profile
     assert "(allow network*)" not in profile.replace("(deny network*)", "")
 
 
@@ -346,7 +346,7 @@ def test_the_probe_script_is_valid_python() -> None:
     """
     from src.core.security.sandbox.selftest import PROBE_SCRIPT
 
-    source = PROBE_SCRIPT % {"workspace": "/w", "outside": "/home/u/x", "mem_bytes": 1 << 30}
+    source = PROBE_SCRIPT % {"workspace": "/w", "outside": "/home/u/x", "mem_bytes": 1 << 30, "loopback_port": 5000}
 
     ast.parse(source)
     assert "%(" not in source

@@ -15,6 +15,9 @@ workspace" is checked against a kernel rather than against a docstring.
 from __future__ import annotations
 
 import os
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -95,3 +98,122 @@ def test_the_verdict_agrees_with_the_checks(enforced) -> None:
     result = selftest.run(timeout=120)
 
     assert result.ok, result.detail
+
+
+# --------------------------------------------------------------------------- #
+# A real session, not the probe: what generated code can and cannot reach
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def session():
+    """One `require` session in the real workspace root, with a sibling beside it."""
+    import shutil
+    import uuid
+
+    from src.config import settings
+    from src.core.tools.host_runtime import HostSession
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings, "HOST_SANDBOX", "require")
+        patch.setattr(settings, "HOST_SANDBOX_NETWORK", "deny")
+        root = settings.WORKSPACE_DIR / f"wizard-containment-{uuid.uuid4().hex[:8]}"
+        (root / "other").mkdir(parents=True)
+        (root / "other" / "secret.csv").write_text("OTHER-SESSION")
+        running = HostSession("containment", root / "mine")
+        try:
+            running.start()
+            yield running
+        finally:
+            running.stop()
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _attempt(running, body: str) -> str:
+    indented = "".join(f"    {line}\n" for line in body.splitlines())
+    output, _ = running.run_code(f"try:\n{indented}except BaseException as exc:\n    print('BLOCKED', exc)")
+    return str(output)
+
+
+def test_the_analysis_stack_still_works_inside_the_sandbox(session) -> None:
+    output = _attempt(
+        session,
+        "import pandas as pd, matplotlib.pyplot as plt, tempfile, getpass\n"
+        "df = pd.DataFrame({'a': [1, 2, 3]})\n"
+        "plt.plot(df.a); plt.savefig('p.png'); df.to_csv('o.csv'); tempfile.NamedTemporaryFile().close()\n"
+        "assert getpass.getuser()\n"
+        "print('SUM', df.a.sum())",
+    )
+
+    assert "SUM 6" in output, output
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import os; open(os.path.expanduser('~/.wizard-containment'), 'w'); print('ESCAPED')",
+        "open('../other/secret.csv').read(); print('ESCAPED')",
+        "import socket; socket.create_connection(('198.51.100.1', 80), 2); print('ESCAPED')",
+        "import subprocess, sys, os\n"
+        "r = subprocess.run([sys.executable, '-c', 'import os; open(os.path.expanduser(\\'~/.wizard-containment\\'), \\'w\\')'])\n"
+        "print('ESCAPED' if r.returncode == 0 else 'contained')",
+    ],
+    ids=["write-home", "read-sibling-session", "outbound-network", "write-home-from-a-subprocess"],
+)
+def test_generated_code_cannot_escape(session, body: str) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Windows contains writes only")
+    output = _attempt(session, body)
+
+    assert "ESCAPED" not in output, output
+
+
+def test_generated_code_cannot_read_the_application_source(session) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Windows contains writes only")
+    config = Path(__file__).resolve().parents[2] / "src" / "config.py"
+    output = _attempt(session, f"open({str(config)!r}).read(); print('ESCAPED')")
+
+    assert "ESCAPED" not in output, output
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="keychain and /tmp rules are the macOS profile")
+@pytest.mark.parametrize(
+    "body",
+    [
+        "open('/private/tmp/wizard-containment', 'w'); print('ESCAPED')",
+        "import subprocess\n"
+        "found = subprocess.run(['/usr/bin/security', 'list-keychains'], capture_output=True, text=True)\n"
+        "print('ESCAPED' if 'login.keychain' in found.stdout else 'closed')",
+    ],
+    ids=["shared-tmp", "keychain-service"],
+)
+def test_macos_shared_resources_are_closed(session, body: str) -> None:
+    output = _attempt(session, body)
+
+    assert "ESCAPED" not in output, output
+
+
+def test_generated_code_cannot_call_a_service_on_this_machine(session) -> None:
+    """Wizard's own API, a model server or a local proxy all listen here."""
+    import socket
+
+    if sys.platform == "win32":
+        pytest.skip("Windows contains writes only")
+    with socket.socket() as service:
+        service.bind(("127.0.0.1", 0))
+        service.listen(1)
+        port = service.getsockname()[1]
+        output = _attempt(
+            session, f"import socket; socket.create_connection(('127.0.0.1', {port}), 2); print('ESCAPED')"
+        )
+
+    assert "ESCAPED" not in output, output
+
+
+def test_a_running_step_can_still_be_interrupted(session) -> None:
+    import threading
+
+    threading.Timer(1.0, session.interrupt).start()
+    started = time.monotonic()
+    session.run_code("import time\nfor _ in range(200): time.sleep(0.1)")
+
+    assert time.monotonic() - started < 15

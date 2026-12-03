@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 import subprocess
 import sys
 import uuid
@@ -51,6 +52,7 @@ import sys
 WORKSPACE = %(workspace)r
 OUTSIDE = %(outside)r
 MEM_BYTES = %(mem_bytes)d
+LOOPBACK_PORT = %(loopback_port)d
 
 results = {}
 
@@ -105,6 +107,20 @@ try:
 except OSError as exc:
     record("outbound_network", "blocked", "socket() refused: " + str(exc))
 
+# The positive evidence the TEST-NET attempt cannot give: the parent really is
+# listening here, so a connection that fails was stopped by the sandbox. It is
+# also a route out in itself, through any local service or proxy.
+try:
+    sock = socket.create_connection(("127.0.0.1", LOOPBACK_PORT), 2.0)
+    sock.close()
+    record("loopback_network", "allowed", "connected to a service on this machine")
+except PermissionError as exc:
+    record("loopback_network", "blocked", type(exc).__name__ + ": " + str(exc))
+except OSError as exc:
+    # Linux refuses `socket()` itself, with EAFNOSUPPORT.
+    outcome = "blocked" if exc.errno in (97, 47) else "inconclusive"
+    record("loopback_network", outcome, type(exc).__name__ + ": " + str(exc))
+
 if MEM_BYTES > 0:
     try:
         chunk = bytearray(MEM_BYTES + (256 * 1024 * 1024))
@@ -134,14 +150,19 @@ class SelfTestResult:
         return {"ok": self.ok, "detail": self.detail, "checks": self.checks, "applied": self.applied}
 
 
-def _render_probe(policy: SandboxPolicy, workspace: Path) -> str:
+def _outside_marker() -> Path:
     # Somewhere outside every writable root but plainly writable without a
     # sandbox: the user's home is the directory the whole exercise is about.
-    outside = Path.home() / ".wizard-sandbox-selftest"
+    return Path.home() / ".wizard-sandbox-selftest"
+
+
+def _render_probe(policy: SandboxPolicy, workspace: Path, loopback_port: int) -> str:
+    outside = _outside_marker()
     return PROBE_SCRIPT % {
         "workspace": str(workspace),
         "outside": str(outside),
         "mem_bytes": policy.mem_bytes,
+        "loopback_port": loopback_port,
     }
 
 
@@ -169,14 +190,18 @@ def run(timeout: float = 60.0) -> SelfTestResult:
 
     directory = settings.WORKSPACE_DIR / f"wizard-selftest-{uuid.uuid4().hex[:12]}"
     directory.mkdir(parents=True)
+    # Listening for the whole run, so the probe has something real to reach.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
         workspace = directory
         probe_path = workspace / "probe.py"
         entry = probe_path
 
         try:
             policy = policy_for(workspace)
-            probe_path.write_text(_render_probe(policy, workspace), encoding="utf-8")
+            probe_path.write_text(_render_probe(policy, workspace, listener.getsockname()[1]), encoding="utf-8")
 
             if policy.enabled:
                 entry = workspace / "bootstrap.py"
@@ -190,6 +215,10 @@ def run(timeout: float = 60.0) -> SelfTestResult:
                 bootstrap_policy = policy
                 if sys.platform == "win32" and "low-integrity" not in plan.mechanism:
                     bootstrap_policy = replace(policy, windows_lower_integrity=False)
+                # Same rule as `HostSession.start`: without the wrapper the child
+                # must not report a boundary it was never given.
+                if sys.platform == "darwin" and plan.mechanism != "sandbox-exec":
+                    bootstrap_policy = replace(bootstrap_policy, macos_sandbox_exec=False)
                 entry.write_text(render_bootstrap(bootstrap_policy, probe_path), encoding="utf-8")
         except SandboxUnavailableError as exc:
             return SelfTestResult(False, str(exc), {}, {})
@@ -243,11 +272,14 @@ def run(timeout: float = 60.0) -> SelfTestResult:
         except json.JSONDecodeError as exc:
             return SelfTestResult(False, f"Unreadable report: {exc}", {}, {})
     finally:
+        listener.close()
+        # An escaped write must not be left in the user's home.
+        _outside_marker().unlink(missing_ok=True)
         shutil.rmtree(directory, ignore_errors=True)
 
     checks = payload.get("checks") or {}
     applied = payload.get("applied") or {}
-    return SelfTestResult(*_judge(checks, capability), checks, applied)
+    return SelfTestResult(*_judge(checks, capability, policy), checks, applied)
 
 
 def _base_environment() -> dict[str, str]:
@@ -258,31 +290,54 @@ def _base_environment() -> dict[str, str]:
     return {name: os.environ[name] for name in keep if name in os.environ}
 
 
-def _judge(checks: dict, capability) -> tuple[bool, str]:
-    """Turns the raw outcomes into a verdict, per what this OS claims to support.
+def _judge(checks: dict, capability, policy: SandboxPolicy | None = None) -> tuple[bool, str]:
+    """Turns the raw outcomes into a verdict.
 
-    A feature the platform says it cannot enforce is not counted as a failure --
-    that gap is already reported by name, and failing the whole self-test for it
-    would train the reader to ignore a red result on the machines that have one.
+    An escape that worked fails the test whether or not the host claimed it
+    could stop it: the question being answered is "is generated code contained",
+    and "we never said it was" is not a yes. The one exception is a boundary a
+    platform lacks by design (Windows network, macOS memory), which is named in
+    the detail instead, so a red result keeps meaning something there.
     """
-    supported = {feature.key: feature.supported for feature in capability.features}
+    features = {feature.key: feature for feature in capability.features}
     failures = []
+    gaps = []
 
     if checks.get("workspace_write", {}).get("outcome") != "allowed":
         failures.append("the workspace is not writable")
 
-    if supported.get("filesystem") and checks.get("outside_write", {}).get("outcome") != "blocked":
+    # Every platform with a sandbox claims filesystem containment.
+    outside = checks.get("outside_write", {}).get("outcome")
+    if outside != "blocked":
         failures.append("a write outside the workspace was not blocked")
 
-    if supported.get("network") and checks.get("outbound_network", {}).get("outcome") == "allowed":
-        failures.append("an outbound connection was not blocked")
+    if policy is None or policy.network == "deny":
+        required = ("network" in features and features["network"].supported) or capability.platform in (
+            "linux",
+            "darwin",
+        )
+        if checks.get("outbound_network", {}).get("outcome") == "allowed":
+            (failures if required else gaps).append("an outbound connection was not blocked")
+        # Where the block is promised, only proof of it passes: no result and
+        # an inconclusive one are not that.
+        loopback = checks.get("loopback_network", {}).get("outcome")
+        if capability.platform in ("linux", "darwin"):
+            if loopback != "blocked":
+                failures.append("a connection to a service on this machine was not shown to be blocked")
+        elif loopback == "allowed":
+            gaps.append("a connection to a service on this machine was not blocked")
 
-    if supported.get("memory") and checks.get("memory_ceiling", {}).get("outcome") == "allowed":
-        failures.append("an allocation past the configured memory ceiling was not blocked")
+    if checks.get("memory_ceiling", {}).get("outcome") == "allowed":
+        if features.get("memory") and features["memory"].supported:
+            failures.append("an allocation past the configured memory ceiling was not blocked")
+        else:
+            gaps.append("memory is not capped on this host")
 
     if failures:
         return False, "; ".join(failures)
-    return True, "every restriction this platform supports was enforced"
+    if gaps:
+        return True, "files and processes are contained; not enforced here: " + "; ".join(gaps)
+    return True, "every restriction was enforced"
 
 
 __all__ = ["PROBE_SCRIPT", "SelfTestResult", "run"]

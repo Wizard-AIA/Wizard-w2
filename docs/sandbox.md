@@ -33,9 +33,17 @@ the layer beneath it.
 `best-effort`. Three states rather than a bool because a silent downgrade and a
 refusal are both wrong as a universal answer.
 
-`HOST_SANDBOX_NETWORK` (`deny`/`allow`, default `deny`) governs *outbound*
-traffic only — loopback is always permitted, because the daemon protocol is a
-loopback socket.
+`require` runs no code without **filesystem** containment and, when
+`HOST_SANDBOX_NETWORK=deny`, **network** containment. On Windows it contains
+**writes only**: reads and outbound traffic are not restricted, so use Docker if
+generated code must not be able to read your files. It is checked twice: `plan_spawn`
+refuses what the host cannot do, and `HostSession` stops a child that does not
+report each boundary in force. The refusal names the gap and suggests
+`EXECUTION_BACKEND=docker`. Memory and process ceilings are not part of it.
+
+`HOST_SANDBOX_NETWORK` (`deny`/`allow`, default `deny`) governs the
+connections generated code may open. Under `deny` that is none, loopback
+included; the daemon only *accepts* the loopback connection of its protocol.
 
 ### Module split
 
@@ -84,7 +92,26 @@ refusing `socket()` for `AF_INET`/`AF_INET6`/`AF_PACKET`/`AF_NETLINK`.
 A deny-by-default SBPL profile via `sandbox-exec`. Availability is **probed**,
 not inferred from an OS version: it has carried a deprecation warning since
 10.14 and still works. The documented replacement (App Sandbox entitlements)
-needs a signed app bundle.
+needs a signed app bundle. The probe runs the real profile and passes only if a
+write the profile does not grant and an outbound connection are both refused.
+
+What the profile grants, and why each line is load-bearing:
+
+- `file-read*` on the literal `/`. dyld opens the root directory entry while
+  loading; without it every interpreter aborts with SIGABRT.
+- Read access to the interpreter and its libraries, never to Wizard's own
+  source: `sys.path` of a running server includes `backend/`, where `.env`
+  lives. `child.py` alone is granted by name.
+- Write access to the session workspace and consented roots only. No `/tmp` or
+  `/var/folders`; temporary-file variables point into the workspace. Roots are
+  also granted at their resolved path, since SBPL matches that.
+- One `mach-lookup` name, for user and group lookups. A blanket grant reaches
+  securityd and therefore the keychain.
+- Loopback bind and inbound for the daemon protocol. No outbound at all.
+- All of `/Library` is not granted (keychains, preferences), nor is a Python
+  environment rooted at or above the home directory.
+
+macOS refuses `RLIMIT_AS`, so memory is not capped there.
 
 #### Windows
 
@@ -119,8 +146,9 @@ intermediate variables, not data.
 `GET /api/sandbox/selftest` spawns a child through the real machinery and has
 it attempt each forbidden operation. Outcomes are `blocked` / `allowed` /
 **`inconclusive`** — the probe dials a TEST-NET address (RFC 5737), so a
-timeout proves nothing either way. A feature the platform reports as
-unsupported does not fail the verdict.
+timeout proves nothing either way. A write or connection that succeeded fails
+the verdict even where the host claims no support; only a boundary a platform
+lacks by design (Windows network, macOS memory) passes, and the detail names it.
 
 ---
 

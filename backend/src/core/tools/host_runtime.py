@@ -38,8 +38,15 @@ from dataclasses import replace
 from pathlib import Path
 
 from src.config import settings
-from src.core.security.sandbox import SpawnPlan, plan_spawn, policy_for
+from src.core.security.sandbox import (
+    SandboxPolicy,
+    SandboxUnavailableError,
+    SpawnPlan,
+    plan_spawn,
+    policy_for,
+)
 from src.core.security.sandbox.bootstrap import render_bootstrap
+from src.core.security.sandbox.spawn import unavailable_message
 from src.core.tools.daemon import DaemonClient, find_free_port, render_daemon
 from src.utils.logging import logger
 
@@ -184,6 +191,9 @@ class HostSession(DaemonClient):
             self.stop()
             raise RuntimeError(f"Host runtime did not start: {detail or 'no output'}")
 
+        if policy.required:
+            self._require_containment(policy)
+
         logger.info(
             "Host runtime started",
             session=self.session_id,
@@ -192,6 +202,23 @@ class HostSession(DaemonClient):
             sandbox=plan.mechanism,
             enforced=self._enforced_summary() if policy.enabled else "off",
         )
+
+    def _require_containment(self, policy: SandboxPolicy) -> None:
+        """Stops the child unless it reports every required boundary in force.
+
+        `plan_spawn` refuses what this host cannot do at all; this catches a
+        restriction that was available and then did not take, which only the
+        child can know. An unreadable report counts as not enforced.
+        """
+        report = self.sandbox_report() or {}
+        refused = [
+            f"{name} ({(report.get(name) or {}).get('detail') or 'not reported'})"
+            for name in policy.required_features()
+            if not (report.get(name) or {}).get("enforced")
+        ]
+        if refused:
+            self.stop()
+            raise SandboxUnavailableError(unavailable_message("; ".join(refused)))
 
     def _enforced_summary(self) -> str:
         """What the child says actually took, asked of the child.
@@ -305,6 +332,8 @@ class HostRuntimePool:
     """
 
     def __init__(self):
+        #: Why each session's last start failed, for the refusal the user reads.
+        self.start_errors: dict[str, str] = {}
         self._sessions: dict[str, HostSession] = {}
         self._lock = threading.Lock()
         atexit.register(self.shutdown)
@@ -371,8 +400,10 @@ class HostRuntimePool:
                 session.start()
             except Exception as exc:
                 logger.error("Failed to start host runtime", session=session_id, error=str(exc))
+                self.start_errors[session_id] = str(exc)
                 session.stop()
                 return None
+            self.start_errors.pop(session_id, None)
             self._sessions[session_id] = session
             return session
 

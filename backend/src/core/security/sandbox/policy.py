@@ -33,7 +33,7 @@ class SandboxPolicy:
     #: Directories the child may read. The interpreter and its libraries live
     #: here; without them the child cannot import anything at all.
     readable: tuple[str, ...]
-    #: ``deny`` permits loopback only, which is what the daemon protocol needs.
+    #: ``deny`` permits only accepting the daemon protocol's loopback connection.
     network: str = "deny"
     #: Address-space / process-memory ceiling in bytes. 0 means uncapped.
     mem_bytes: int = 0
@@ -63,6 +63,18 @@ class SandboxPolicy:
     @property
     def required(self) -> bool:
         return self.mode == "require"
+
+    def required_features(self, platform: str | None = None) -> tuple[str, ...]:
+        """The boundaries ``require`` will not run code without.
+
+        Files, and the network when it is meant to be denied. Memory and process
+        ceilings protect the machine's resources rather than the user's data,
+        and macOS cannot set the former at all. Windows cannot block outbound
+        traffic by design, so it is not demanded there.
+        """
+        if self.network == "deny" and (platform or sys.platform) != "win32":
+            return ("filesystem", "network")
+        return ("filesystem",)
 
     def to_dict(self) -> dict:
         return {
@@ -100,6 +112,31 @@ class SandboxPolicy:
         return dict.fromkeys(CACHE_ENV_VARS, self.cache_dir)
 
 
+#: The application's own source root, ``backend/`` in a checkout.
+_APPLICATION_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _exposes_private_files(entry: str) -> bool:
+    """Whether granting this directory would expose the user's or Wizard's files.
+
+    ``sys.path`` of a running server includes ``backend/`` (and under some
+    launchers the repository root), where ``.env`` holds provider API keys; an
+    environment created directly in the home directory would grant all of it.
+    The daemon is standalone and needs neither. Libraries installed *under* such
+    a directory, a ``.venv`` for instance, are their own entries and stay.
+    """
+    try:
+        path = Path(entry).resolve()
+        home = Path.home().resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return (
+        _APPLICATION_ROOT.is_relative_to(path)
+        or home.is_relative_to(path)
+        or path.is_relative_to(_APPLICATION_ROOT / "src")
+    )
+
+
 def _interpreter_roots() -> tuple[str, ...]:
     """Directories the child must be able to read to be a Python at all.
 
@@ -107,8 +144,8 @@ def _interpreter_roots() -> tuple[str, ...]:
     same one: a venv, a conda prefix and a system install put their libraries in
     three different places, and a hardcoded ``/usr/lib`` would break two of them.
     """
-    roots: list[str] = [sys.prefix, sys.base_prefix, os.path.dirname(sys.executable)]
-    roots.extend(path for path in sys.path if path)
+    interpreter = [sys.prefix, sys.base_prefix, os.path.dirname(sys.executable), *sys.path]
+    roots: list[str] = [path for path in interpreter if path and not _exposes_private_files(path)]
 
     # The platform's shared libraries. Python itself links against libc, and on
     # Linux an extension module resolved through the dynamic loader needs the
@@ -116,7 +153,10 @@ def _interpreter_roots() -> tuple[str, ...]:
     if sys.platform.startswith("linux"):
         roots.extend(["/usr", "/lib", "/lib64", "/etc", "/proc/self", "/dev/urandom", "/dev/null"])
     elif sys.platform == "darwin":
-        roots.extend(["/usr", "/System", "/Library", "/private/var/db/dyld", "/opt", "/etc", "/dev/null"])
+        # Not all of /Library: it holds keychains, preferences and other
+        # applications' data.
+        roots.extend(["/usr", "/System", "/Library/Fonts", "/Library/Frameworks"])
+        roots.extend(["/private/var/db/dyld", "/opt", "/etc", "/dev/null"])
 
     resolved = []
     for root in roots:
@@ -147,7 +187,9 @@ def policy_for(workspace: Path, extra_roots: tuple[str, ...] = ()) -> SandboxPol
 
     return SandboxPolicy(
         writable=tuple(dict.fromkeys(writable)),
-        readable=_interpreter_roots(),
+        # `child.py` is loaded by path before the daemon runs, and it lives in
+        # the application source the interpreter roots deliberately leave out.
+        readable=(*_interpreter_roots(), str(Path(__file__).with_name("child.py"))),
         network=settings.HOST_SANDBOX_NETWORK,
         mem_bytes=settings.host_runtime_mem_bytes,
         max_processes=settings.SANDBOX_PIDS_LIMIT,
