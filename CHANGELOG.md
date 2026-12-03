@@ -92,6 +92,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- The sidebar's "Data" link was a 404: an unrelated commit had removed the
+  page, and `.gitignore`'s `data/` pattern hid the folder (v1.0.13 to v1.0.15
+  too).
 - The code prompt said `tables` is keyed by filename (`tables['orders.csv']`)
   when it is keyed `orders`, so multi-table code failed with `KeyError`.
 - The formatted-number warning now says not to guard the cleanup with

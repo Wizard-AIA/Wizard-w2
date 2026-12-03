@@ -84,6 +84,8 @@ results/
 data/
 # The seeded held-out benchmark fixture is committed.
 !benchmarks/heldout/data/
+# `data/` is also a route: without this the Data page cannot be committed.
+!frontend/app/data/
 *.log
 
 # Workspace session data (per-session state) -- sample datasets in workspace/
