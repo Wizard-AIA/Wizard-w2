@@ -103,6 +103,10 @@ func runWithEnv(env *commands.Env, cmd string, rest []string) int {
 		return commands.RunSkills(env, rest)
 	case "run":
 		return commands.RunExecute(env, rest)
+	case "run-follow":
+		return commands.RunFollow(env, rest)
+	case "sessions":
+		return commands.RunSessions(env, rest)
 	case "workflow":
 		return commands.RunWorkflow(env, rest)
 	case "__supervise":

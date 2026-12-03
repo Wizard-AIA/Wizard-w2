@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -9,8 +10,11 @@ from src.utils.logging import logger
 
 
 class SessionEventBus:
-    def __init__(self):
+    def __init__(self, history_limit: int = 250):
         self._subscribers: dict[str, set[asyncio.Queue]] = {}
+        self._history: dict[str, deque[dict[str, Any]]] = {}
+        self._seq: dict[str, int] = {}
+        self._history_limit = max(20, history_limit)
         self._redis = None
         self._lock = threading.Lock()
 
@@ -23,8 +27,29 @@ class SessionEventBus:
             except ImportError:
                 logger.warning("Redis configured but redis.asyncio not installed")
 
-    def publish(self, session_id: str, event: dict[str, Any]) -> None:
-        event_str = json.dumps(event)
+    def latest_seq(self, session_id: str) -> int:
+        with self._lock:
+            return self._seq.get(session_id, 0)
+
+    def history_since(self, session_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
+        with self._lock:
+            buf = self._history.get(session_id)
+            if not buf:
+                return []
+            return [dict(item) for item in buf if int(item.get("seq", 0)) > after_seq]
+
+    def publish(self, session_id: str, event: dict[str, Any]) -> int:
+        with self._lock:
+            seq = self._seq.get(session_id, 0) + 1
+            self._seq[session_id] = seq
+            payload = {**event, "seq": seq}
+            buf = self._history.get(session_id)
+            if buf is None:
+                buf = deque(maxlen=self._history_limit)
+                self._history[session_id] = buf
+            buf.append(payload)
+
+        event_str = json.dumps(payload)
 
         if self._redis:
             # Fire and forget async task if we're in an event loop
@@ -40,7 +65,7 @@ class SessionEventBus:
                 dead = set()
                 for q in queues:
                     try:
-                        q.put_nowait(event)
+                        q.put_nowait(payload)
                     except asyncio.QueueFull:
                         # Non-critical drop: subscriber queue is full
                         logger.debug("Session bus subscriber queue is full; dropping event", session_id=session_id)
@@ -51,6 +76,7 @@ class SessionEventBus:
                         dead.add(q)
                 for q in dead:
                     self._subscribers[session_id].discard(q)
+        return seq
 
     async def subscribe(self, session_id: str) -> AsyncIterator[dict[str, Any]]:
         if self._redis:

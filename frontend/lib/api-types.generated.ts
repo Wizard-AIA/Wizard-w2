@@ -385,6 +385,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Session Bundle
+         * @description Exports a durable session snapshot, chat history, and workflow runs as JSON.
+         */
+        get: operations["export_session_bundle_api_sessions__session_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/resume": {
         parameters: {
             query?: never;
@@ -1542,6 +1562,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workflows/{run_id}/nodes/{node_id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decide Workflow Gate
+         * @description Explicitly approves or denies a paused workflow gate or analysis-approval node.
+         */
+        post: operations["decide_workflow_gate_api_workflows__run_id__nodes__node_id__decide_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workflows/{run_id}/events": {
         parameters: {
             query?: never;
@@ -2661,6 +2701,57 @@ export interface components {
              */
             embeddings_remote_enabled: boolean;
         };
+        /** SessionExportResponse */
+        SessionExportResponse: {
+            session: components["schemas"]["SessionResponse"];
+            /** Messages */
+            messages?: {
+                [key: string]: unknown;
+            }[];
+            /** Workflows */
+            workflows?: components["schemas"]["WorkflowRunResponse"][];
+        };
+        /** SessionListItem */
+        SessionListItem: {
+            /** Session Id */
+            session_id: string;
+            /** Created At */
+            created_at: number;
+            /** Last Seen */
+            last_seen: number;
+            /** Active Dataset */
+            active_dataset?: string | null;
+            /**
+             * Data Mode
+             * @default local-only
+             */
+            data_mode: string;
+            /**
+             * Status
+             * @default active
+             */
+            status: string;
+            /**
+             * Dataset Count
+             * @default 0
+             */
+            dataset_count: number;
+            /**
+             * Document Count
+             * @default 0
+             */
+            document_count: number;
+            /**
+             * Message Count
+             * @default 0
+             */
+            message_count: number;
+        };
+        /** SessionListResponse */
+        SessionListResponse: {
+            /** Sessions */
+            sessions?: components["schemas"]["SessionListItem"][];
+        };
         /** SessionResponse */
         SessionResponse: {
             /** Session Id */
@@ -3219,6 +3310,21 @@ export interface components {
              * @default false
              */
             require_approval: boolean;
+            /**
+             * Background
+             * @default true
+             */
+            background: boolean;
+        };
+        /** WorkflowGateDecisionRequest */
+        WorkflowGateDecisionRequest: {
+            /** Approved */
+            approved: boolean;
+            /**
+             * Resume
+             * @default true
+             */
+            resume: boolean;
             /**
              * Background
              * @default true
@@ -4086,9 +4192,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["SessionListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_session_bundle_api_sessions__session_id__export_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionExportResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6224,10 +6361,52 @@ export interface operations {
             };
         };
     };
-    stream_workflow_events_api_workflows__run_id__events_get: {
+    decide_workflow_gate_api_workflows__run_id__nodes__node_id__decide_post: {
         parameters: {
             query?: never;
             header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+            };
+            path: {
+                run_id: string;
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowGateDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_workflow_events_api_workflows__run_id__events_get: {
+        parameters: {
+            query?: {
+                after_seq?: number;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
             };

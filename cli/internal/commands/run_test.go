@@ -106,3 +106,204 @@ func TestRunWorkflowCommands(t *testing.T) {
 		t.Fatalf("expected paused in output, got: %s", out.String())
 	}
 }
+
+func TestRunStreamJSONAndOutputSchema(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "sess-stream"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/chat/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"status\",\"content\":\"Thinking\"}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"final\",\"status\":\"completed\",\"response\":\"Total is 42\"}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/chat":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "iterations": 1, "response": "42"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	schema := `{"type":"object","required":["response","status"],"properties":{"status":{"enum":["completed"]}}}`
+	code := RunExecute(env, []string{
+		"--url", srv.URL,
+		"--goal", "Compute total",
+		"--output-format", "stream-json",
+		"--output-schema", schema,
+	})
+	if code != exitcode.OK {
+		t.Fatalf("stream-json exit = %d, stderr=%s", code, errBuf.String())
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"type":"final"`)) || !bytes.Contains(out.Bytes(), []byte(`"type":"session"`)) {
+		t.Fatalf("expected NDJSON events, got: %s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	badSchema := `{"type":"object","required":["missing_required_key"]}`
+	code = RunExecute(env, []string{
+		"--url", srv.URL,
+		"--goal", "Compute total",
+		"--json",
+		"--output-schema", badSchema,
+	})
+	if code != exitcode.Failure {
+		t.Fatalf("expected Failure on schema mismatch, got %d", code)
+	}
+}
+
+func TestRunFollowAndWorkflowGate(t *testing.T) {
+	var seenLastEventID string
+	var gateBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/workflows/wf-follow/events":
+			seenLastEventID = r.Header.Get("Last-Event-ID")
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("id: 4\ndata: {\"type\":\"workflow_snapshot\",\"seq\":4,\"run\":{\"id\":\"wf-follow\",\"status\":\"running\"}}\n\n"))
+			_, _ = w.Write([]byte("id: 5\ndata: {\"type\":\"workflow_completed\",\"seq\":5,\"run_id\":\"wf-follow\",\"status\":\"completed\"}\n\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/workflows/wf-follow/nodes/approve_1/decide":
+			_ = json.NewDecoder(r.Body).Decode(&gateBody)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "wf-follow", "status": "running"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	code := RunFollow(env, []string{
+		"--url", srv.URL,
+		"--session", "sess-1",
+		"--run-id", "wf-follow",
+		"--after-seq", "3",
+		"--output-format", "stream-json",
+	})
+	if code != exitcode.OK {
+		t.Fatalf("run-follow exit = %d, stderr=%s", code, errBuf.String())
+	}
+	if seenLastEventID != "3" {
+		t.Fatalf("expected Last-Event-ID=3, got %q", seenLastEventID)
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"workflow_completed"`)) {
+		t.Fatalf("expected completed NDJSON line, got %s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunWorkflow(env, []string{
+		"--url", srv.URL,
+		"--session", "sess-1",
+		"--run-id", "wf-follow",
+		"--node-id", "approve_1",
+		"--approve",
+		"gate",
+	})
+	if code != exitcode.OK {
+		t.Fatalf("workflow gate exit = %d, stderr=%s", code, errBuf.String())
+	}
+	if gateBody["approved"] != true || gateBody["resume"] != true {
+		t.Fatalf("unexpected gate decision payload: %+v", gateBody)
+	}
+}
+
+func TestSessionsCommands(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sessions": []map[string]any{
+					{"session_id": "s-1", "created_at": 1.0, "last_seen": 2.0, "data_mode": "hybrid", "status": "active", "dataset_count": 1, "message_count": 4},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sessions/s-1/resume":
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "s-1", "created_at": 1.0, "last_seen": 3.0, "has_data": true, "data_mode": "hybrid"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions/s-1/export":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session":   map[string]any{"session_id": "s-1", "created_at": 1.0, "last_seen": 3.0, "has_data": true},
+				"messages":  []any{},
+				"workflows": []any{},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	if code := RunSessions(env, []string{"--url", srv.URL, "list"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("s-1")) {
+		t.Fatalf("sessions list failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := RunSessions(env, []string{"--url", srv.URL, "--session", "s-1", "resume"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("Resumed session s-1")) {
+		t.Fatalf("sessions resume failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := RunSessions(env, []string{"--url", srv.URL, "--session", "s-1", "export"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte(`"session_id": "s-1"`)) {
+		t.Fatalf("sessions export failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+}
+
+func TestRunExecuteStreamJSONErrorExitsNonZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "sess-stream-err"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/chat/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"error\",\"content\":\"No dataset is loaded for this session.\",\"code\":\"no_dataset\"}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"result\",\"status\":\"failed\"}\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	code := RunExecute(env, []string{"--url", srv.URL, "--goal", "Analyze", "--output-format", "stream-json"})
+	if code != exitcode.Failure {
+		t.Fatalf("expected exitcode.Failure on stream error frame, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+}
+
+func TestWorkflowGateNoResumePreservesFalse(t *testing.T) {
+	var rawBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/workflows/wf-1/nodes/gate_1/decide" {
+			var decoded map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&decoded)
+			rawBody, _ = json.Marshal(decoded)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "wf-1", "status": "paused"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	code := RunWorkflow(env, []string{"--url", srv.URL, "--session", "s-1", "--run-id", "wf-1", "--node-id", "gate_1", "--approve", "--no-resume", "gate"})
+	if code != exitcode.OK {
+		t.Fatalf("workflow gate --no-resume failed: code=%d err=%s", code, errBuf.String())
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(rawBody, &sent); err != nil {
+		t.Fatalf("decode captured payload: %v", err)
+	}
+	resumeVal, hasResume := sent["resume"]
+	if !hasResume || resumeVal != false {
+		t.Fatalf("expected explicit resume=false in JSON payload, got %s", string(rawBody))
+	}
+}
