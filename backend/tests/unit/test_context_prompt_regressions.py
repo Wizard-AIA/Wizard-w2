@@ -67,7 +67,9 @@ def test_every_loaded_table_is_described_by_its_columns() -> None:
         redact=True,
     )
 
-    assert "`tables['subscriptions']` (1 rows): account_id (str), signup_date (datetime64" in context
+    # `object` on pandas 2, `str` on pandas 3.
+    kind = subscriptions["account_id"].dtype
+    assert f"`tables['subscriptions']` (1 rows): account_id ({kind}), signup_date (datetime64" in context
     assert "metric_39" in context and "metric_40 " not in context and "and 20 more" in context
     assert "read_csv" not in context
     assert "a-secret" not in context
