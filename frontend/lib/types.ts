@@ -1016,6 +1016,15 @@ export interface WorkflowRun {
   }
 }
 
+import type { components } from "./api-types.generated"
+
+export type GeneratedSchemas = components["schemas"]
+export type SQLQueryResponse = GeneratedSchemas["SQLQueryResponse"]
+export type SQLQueryRequest = GeneratedSchemas["SQLQueryRequest"]
+export type WorkflowGateDecisionRequest = GeneratedSchemas["WorkflowGateDecisionRequest"]
+export type SessionListResponse = GeneratedSchemas["SessionListResponse"]
+export type SessionExportResponse = GeneratedSchemas["SessionExportResponse"]
+
 export interface SwarmAgentRecord {
   id: string
   session_id: string
@@ -1045,14 +1054,4 @@ export interface SwarmTreeResponse {
   session_id: string
   agents: SwarmAgentRecord[]
   mailbox: SwarmMailboxMessage[]
-}
-
-export interface SQLQueryResponse {
-  columns: string[]
-  rows: Record<string, unknown>[]
-  row_count: number
-  truncated: boolean
-  source: string
-  table_key?: string | null
-  summary: string
 }

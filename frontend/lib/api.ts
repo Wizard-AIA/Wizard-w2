@@ -6,6 +6,7 @@
  * session (and therefore the same loaded dataset and sandbox).
  */
 
+import type { components } from "./api-types.generated"
 import type {
   ConnectionSummary,
   ConnectionTarget,
@@ -24,20 +25,28 @@ import type {
   ProvidersResponse,
   SandboxSelfTest,
   ServerConfig,
+  SessionExportResponse,
   SessionInfo,
+  SessionListResponse,
   SkillCandidate,
   SkillDetail,
   SkillDraft,
   SkillInstallPreview,
   SkillListResponse,
   SkillUpdateResult,
+  SQLQueryRequest,
   SQLQueryResponse,
   SwarmTreeResponse,
   UsageTotals,
+  WorkflowGateDecisionRequest,
   WorkflowRun,
   WorkspaceFileEntry,
 } from "./types"
 import { createSessionRecovery, isReplayable, isSessionGone } from "./session-recovery"
+import { consumeSseStream, type WorkflowStreamEvent } from "./workflow-sse"
+
+type ApiSchemas = components["schemas"]
+export type { ApiSchemas, WorkflowStreamEvent }
 
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000"
@@ -604,6 +613,20 @@ export const api = {
     }),
 
   // ------------------------------------------------------------------ //
+  // Durable Sessions
+  // ------------------------------------------------------------------ //
+  listSessions: (limit = 50) =>
+    request<SessionListResponse>(`/api/sessions?limit=${encodeURIComponent(String(limit))}`),
+
+  resumeSession: (sessionId: string) =>
+    request<ApiSchemas["SessionResponse"]>(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, {
+      method: "POST",
+    }),
+
+  exportSession: (sessionId: string) =>
+    request<SessionExportResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/export`),
+
+  // ------------------------------------------------------------------ //
   // Autonomous Workflows, Sub-Agent Swarm & Read-Only SQL
   // ------------------------------------------------------------------ //
   listWorkflows: () => request<{ runs: WorkflowRun[] }>("/api/workflows"),
@@ -627,12 +650,48 @@ export const api = {
   cancelWorkflow: (runId: string) =>
     request<WorkflowRun>(`/api/workflows/${encodeURIComponent(runId)}/cancel`, { method: "POST" }),
 
+  decideWorkflowGate: (
+    runId: string,
+    nodeId: string,
+    body: WorkflowGateDecisionRequest,
+  ) =>
+    request<WorkflowRun>(
+      `/api/workflows/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/decide`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  /**
+   * Streams durable workflow updates via authenticated fetch-SSE (`X-Session-Id` / `X-API-Key`
+   * + `Last-Event-ID` sequence cursor replay), returning the last seen sequence id.
+   */
+  streamWorkflowEvents: async (
+    runId: string,
+    options: {
+      afterSeq?: number
+      onEvent: (event: WorkflowStreamEvent) => void
+      signal?: AbortSignal
+    },
+  ): Promise<number> => {
+    const afterSeq = Math.max(0, options.afterSeq ?? 0)
+    const headers: Record<string, string> = { Accept: "text/event-stream" }
+    if (afterSeq > 0) headers["Last-Event-ID"] = String(afterSeq)
+    const response = await requestRaw(
+      `/api/workflows/${encodeURIComponent(runId)}/events?after_seq=${afterSeq}`,
+      { headers, signal: options.signal },
+    )
+    if (!response.body) return afterSeq
+    return consumeSseStream(response.body, options.onEvent, afterSeq)
+  },
+
   swarmTree: () => request<SwarmTreeResponse>("/api/workflows/swarm/tree"),
 
-  runSql: (body: { query: string; connection_id?: string; limit?: number; save_as?: string }) =>
+  runSql: (body: Omit<SQLQueryRequest, "limit"> & { limit?: number }) =>
     request<SQLQueryResponse>("/api/workflows/sql", {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({ limit: 50, ...body }),
     }),
 }
 

@@ -1,11 +1,40 @@
 "use client"
 
-import { CheckCircle2, CircleDot, GitBranch, Loader2, Pause, Play, RefreshCw, Square, XCircle } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import {
+  Check,
+  CheckCircle2,
+  CircleDot,
+  Database,
+  GitBranch,
+  Loader2,
+  Pause,
+  Play,
+  RefreshCw,
+  ShieldAlert,
+  Square,
+  X,
+  XCircle,
+} from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { api } from "@/lib/api"
-import type { SwarmTreeResponse, WorkflowNodeSpec, WorkflowRun } from "@/lib/types"
+import type { SQLQueryResponse, SwarmTreeResponse, WorkflowNodeSpec, WorkflowRun } from "@/lib/types"
 import { cn } from "@/lib/utils"
+
+interface GatePauseInfo {
+  category?: string
+  subject?: string
+  detail?: string
+  pending_plan?: string
+}
+
+function readGateInfo(node: WorkflowNodeSpec): GatePauseInfo | null {
+  if (node.status !== "paused") return null
+  if (node.result && typeof node.result === "object") {
+    return node.result as GatePauseInfo
+  }
+  return { detail: `Approval required for step "${node.name}".` }
+}
 
 function nodeIcon(status: WorkflowNodeSpec["status"]) {
   switch (status) {
@@ -28,7 +57,15 @@ export function WorkflowPanel() {
   const [swarm, setSwarm] = useState<SwarmTreeResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [decidingNode, setDecidingNode] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const seqByRun = useRef<Record<string, number>>({})
+
+  const [sqlOpen, setSqlOpen] = useState(false)
+  const [sqlQuery, setSqlQuery] = useState("SELECT * FROM df LIMIT 20")
+  const [sqlLoading, setSqlLoading] = useState(false)
+  const [sqlError, setSqlError] = useState<string | null>(null)
+  const [sqlResult, setSqlResult] = useState<SQLQueryResponse | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -48,12 +85,60 @@ export function WorkflowPanel() {
     void refresh()
   }, [refresh])
 
+  const activeRunId = runs.find((r) => r.status === "running" || r.status === "pending")?.id ?? null
+
   useEffect(() => {
-    const hasActive = runs.some((r) => r.status === "running" || r.status === "pending")
-    if (!hasActive) return
-    const timer = setInterval(() => void refresh(), 2500)
-    return () => clearInterval(timer)
-  }, [runs, refresh])
+    if (!activeRunId) return
+    const controller = new AbortController()
+    let cancelled = false
+
+    const connect = async () => {
+      try {
+        const nextSeq = await api.streamWorkflowEvents(activeRunId, {
+          afterSeq: seqByRun.current[activeRunId] ?? 0,
+          signal: controller.signal,
+          onEvent: (evt) => {
+            if (typeof evt.seq === "number" && evt.seq > 0) {
+              seqByRun.current[activeRunId] = Math.max(seqByRun.current[activeRunId] ?? 0, evt.seq)
+            }
+            if (evt.type === "workflow_snapshot" && evt.run) {
+              const snap = evt.run
+              setRuns((prev) => {
+                const idx = prev.findIndex((item) => item.id === snap.id)
+                if (idx === -1) return [snap, ...prev]
+                const updated = [...prev]
+                updated[idx] = snap
+                return updated
+              })
+              return
+            }
+            if (
+              evt.type === "workflow_node_started" ||
+              evt.type === "workflow_node_completed" ||
+              evt.type === "workflow_node_failed" ||
+              evt.type === "workflow_paused" ||
+              evt.type === "workflow_completed" ||
+              evt.type === "workflow_cancelled" ||
+              evt.type === "workflow_gate_decided"
+            ) {
+              void refresh()
+            }
+          },
+        })
+        seqByRun.current[activeRunId] = nextSeq
+      } catch {
+        if (!cancelled && !controller.signal.aborted) {
+          void refresh()
+        }
+      }
+    }
+
+    void connect()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [activeRunId, refresh])
 
   const launch = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -82,6 +167,35 @@ export function WorkflowPanel() {
     }
   }
 
+  const decideGate = async (runId: string, nodeId: string, approved: boolean) => {
+    const key = `${runId}:${nodeId}`
+    setDecidingNode(key)
+    try {
+      await api.decideWorkflowGate(runId, nodeId, { approved, resume: approved, background: true })
+      await refresh()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not submit gate decision.")
+    } finally {
+      setDecidingNode(null)
+    }
+  }
+
+  const executeSqlPreview = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const trimmed = sqlQuery.trim()
+    if (!trimmed) return
+    setSqlLoading(true)
+    setSqlError(null)
+    try {
+      const res = await api.runSql({ query: trimmed, limit: 50 })
+      setSqlResult(res)
+    } catch (err) {
+      setSqlError(err instanceof Error ? err.message : "SQL preview failed.")
+    } finally {
+      setSqlLoading(false)
+    }
+  }
+
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-3 text-[12.5px]">
       <form onSubmit={(e) => void launch(e)} className="flex gap-1.5">
@@ -101,6 +215,18 @@ export function WorkflowPanel() {
         </button>
         <button
           type="button"
+          onClick={() => setSqlOpen((open) => !open)}
+          aria-label="Toggle SQL Preview"
+          title="Bounded read-only SQL preview"
+          className={cn(
+            "flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted",
+            sqlOpen && "bg-muted text-foreground",
+          )}
+        >
+          <Database className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
           onClick={() => void refresh()}
           aria-label="Refresh workflows"
           className="flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted"
@@ -110,6 +236,66 @@ export function WorkflowPanel() {
       </form>
 
       {error && <p className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive">{error}</p>}
+
+      {sqlOpen && (
+        <div className="space-y-2 rounded-xl border border-border bg-card p-2.5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">
+              Bounded SQL Preview (JSON)
+            </span>
+            {sqlResult && (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {sqlResult.source} · {sqlResult.row_count} row(s){sqlResult.truncated ? " · truncated" : ""}
+              </span>
+            )}
+          </div>
+          <form onSubmit={(e) => void executeSqlPreview(e)} className="flex flex-col gap-1.5">
+            <textarea
+              value={sqlQuery}
+              onChange={(e) => setSqlQuery(e.target.value)}
+              rows={2}
+              placeholder="SELECT * FROM df LIMIT 20"
+              className="w-full rounded-lg border border-border bg-background px-2 py-1.5 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={sqlLoading || !sqlQuery.trim()}
+                className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+              >
+                {sqlLoading ? "Running..." : "Run Preview"}
+              </button>
+            </div>
+          </form>
+          {sqlError && <p className="rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">{sqlError}</p>}
+          {sqlResult && sqlResult.columns.length > 0 && (
+            <div className="max-h-48 overflow-auto rounded-md border border-border/70">
+              <table className="w-full border-collapse text-left font-mono text-[10.5px]">
+                <thead className="sticky top-0 bg-muted">
+                  <tr>
+                    {sqlResult.columns.map((col) => (
+                      <th key={col} className="border-b border-border px-2 py-1 font-medium text-foreground">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sqlResult.rows.slice(0, 50).map((row, idx) => (
+                    <tr key={idx} className="border-b border-border/40 last:border-0">
+                      {sqlResult.columns.map((col) => (
+                        <td key={col} className="max-w-[160px] truncate px-2 py-1 text-foreground/90">
+                          {row[col] === null || row[col] === undefined ? "null" : String(row[col])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="space-y-2.5">
         {runs.length === 0 ? (
@@ -164,14 +350,58 @@ export function WorkflowPanel() {
                 </div>
 
                 {nodes.length > 0 && (
-                  <ul className="mt-2 space-y-1 border-t border-border/60 pt-2">
-                    {nodes.map((node) => (
-                      <li key={node.id} className="flex items-center gap-2 text-[11.5px]">
-                        {nodeIcon(node.status)}
-                        <span className="min-w-0 flex-1 truncate">{node.name}</span>
-                        <span className="font-mono text-[10px] uppercase text-muted-foreground">{node.action}</span>
-                      </li>
-                    ))}
+                  <ul className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+                    {nodes.map((node) => {
+                      const gate = readGateInfo(node)
+                      const deciding = decidingNode === `${run.id}:${node.id}`
+                      return (
+                        <li key={node.id} className="space-y-1 text-[11.5px]">
+                          <div className="flex items-center gap-2">
+                            {nodeIcon(node.status)}
+                            <span className="min-w-0 flex-1 truncate">{node.name}</span>
+                            <span className="font-mono text-[10px] uppercase text-muted-foreground">{node.action}</span>
+                          </div>
+                          {gate && (
+                            <div className="ml-5 space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
+                              <div className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
+                                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="font-medium">
+                                    Gate paused{gate.subject ? `: ${gate.subject}` : ""}
+                                  </p>
+                                  {gate.detail && <p className="text-[10.5px] text-muted-foreground">{gate.detail}</p>}
+                                  {gate.pending_plan && (
+                                    <pre className="mt-1 max-h-20 overflow-y-auto whitespace-pre-wrap rounded bg-background/70 p-1.5 font-mono text-[10px] text-foreground/85">
+                                      {gate.pending_plan}
+                                    </pre>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deciding}
+                                  onClick={() => void decideGate(run.id, node.id, true)}
+                                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  <Check className="h-3 w-3" />
+                                  Approve & Resume
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deciding}
+                                  onClick={() => void decideGate(run.id, node.id, false)}
+                                  className="inline-flex items-center gap-1 rounded border border-destructive/40 px-2 py-1 text-[10.5px] font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                                >
+                                  <X className="h-3 w-3" />
+                                  Deny
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 )}
 

@@ -51,14 +51,20 @@ jobs:
         working-directory: frontend
         run: pnpm install --frozen-lockfile
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+
       - name: Export OpenAPI Schema from Backend
         run: |
           PYTHONPATH=backend python -c "import json; from src.api.api import app; open('backend/openapi.json', 'w').write(json.dumps(app.openapi(), indent=2))"
 
-      - name: Generate TypeScript API Types
-        working-directory: frontend
-        run: pnpm run generate:api-types
+      - name: Generate TypeScript API Types and Go DTOs
+        run: |
+          cd frontend && pnpm run generate:api-types
+          cd .. && python scripts/generate_go_dto.py backend/openapi.json cli/internal/dto/generated.go
 
       - name: Verify Zero Contract Drift
         run: |
-          git diff --exit-code frontend/lib/api-types.generated.ts || (echo "❌ Backend and Frontend contract drift detected! Please run 'pnpm run generate:api-types' and commit the updated types." && exit 1)
+          git diff --exit-code frontend/lib/api-types.generated.ts cli/internal/dto/generated.go || (echo "❌ Backend/Frontend/Go contract drift detected! Regenerate TypeScript API types and Go DTOs." && exit 1)

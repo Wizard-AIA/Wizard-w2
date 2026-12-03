@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from src.api.deps import get_session, require_api_key
@@ -14,9 +15,11 @@ from src.api.schemas import (
     SQLQueryResponse,
     SwarmTreeResponse,
     WorkflowCreateRequest,
+    WorkflowGateDecisionRequest,
     WorkflowListResponse,
     WorkflowRunResponse,
 )
+from src.core.agent.dag import NodeStatus
 from src.core.agent.swarm import subagent_manager
 from src.core.infra.session_bus import session_bus
 from src.core.session import Session
@@ -159,17 +162,117 @@ async def cancel_workflow(run_id: str, session: Session = Depends(get_session)) 
     return WorkflowRunResponse(**updated.to_dict())
 
 
+@router.post("/{run_id}/nodes/{node_id}/decide", response_model=WorkflowRunResponse)
+async def decide_workflow_gate(
+    run_id: str,
+    node_id: str,
+    request: WorkflowGateDecisionRequest,
+    session: Session = Depends(get_session),
+) -> WorkflowRunResponse:
+    """Explicitly approves or denies a paused workflow gate or analysis-approval node."""
+    from src.core.workflows import WorkflowStatus
+
+    run = workflow_engine.get_run(run_id)
+    if run is None or run.session_id != session.id:
+        raise HTTPException(status_code=404, detail="Workflow run not found.")
+    node = run.dag.nodes.get(node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail="Workflow node not found.")
+    if node.status != NodeStatus.PAUSED:
+        raise HTTPException(
+            status_code=409, detail=f"Workflow node '{node_id}' is not paused (status={node.status.value})."
+        )
+
+    pause_meta = node.result if isinstance(node.result, dict) else {}
+    category = str(pause_meta.get("category") or node.payload.get("category") or "tool_use")
+    subject = str(pause_meta.get("subject") or node.payload.get("subject") or node.id)
+
+    if not request.approved:
+        node.status = NodeStatus.FAILED
+        node.error = "Gate denied by user."
+        node.finished_at = time.time()
+        run.status = WorkflowStatus.FAILED
+        run.error = f"{node.id}: Gate denied by user."
+        workflow_engine._persist(run)
+        session_bus.publish(
+            session.id,
+            {"type": "workflow_gate_decided", "run_id": run.id, "node_id": node_id, "approved": False},
+        )
+        return WorkflowRunResponse(**run.to_dict())
+
+    session.permissions.grant(category, subject)
+    query = str(pause_meta.get("query") or "")
+    if query:
+        session.permissions.grant("network", query)
+    session_bus.publish(
+        session.id,
+        {"type": "workflow_gate_decided", "run_id": run.id, "node_id": node_id, "approved": True},
+    )
+
+    if request.resume:
+        try:
+            if request.background:
+                workflow_engine.start_background(run_id, session)
+            else:
+                run = await workflow_engine.execute_run(run_id, session)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    updated = workflow_engine.get_run(run_id) or run
+    return WorkflowRunResponse(**updated.to_dict())
+
+
 @router.get("/{run_id}/events")
-async def stream_workflow_events(run_id: str, session: Session = Depends(get_session)) -> StreamingResponse:
+async def stream_workflow_events(
+    run_id: str,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    after_seq: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> StreamingResponse:
     run = workflow_engine.get_run(run_id)
     if run is None or run.session_id != session.id:
         raise HTTPException(status_code=404, detail="Workflow run not found.")
 
+    resume_cursor = max(
+        int(after_seq),
+        int(last_event_id) if last_event_id and last_event_id.strip().isdigit() else 0,
+    )
+
+    def _matches_run(event: dict) -> bool:
+        return event.get("run_id") == run_id or (event.get("run") or {}).get("id") == run_id
+
+    def _sse_frame(payload: dict) -> str:
+        seq = int(payload.get("seq", 0) or 0)
+        prefix = f"id: {seq}\n" if seq > 0 else ""
+        return f"{prefix}data: {json.dumps(payload)}\n\n"
+
     async def event_stream():
-        yield f"data: {json.dumps({'type': 'workflow_snapshot', 'run': run.to_dict()})}\n\n"
+        latest = session_bus.latest_seq(session.id)
+        current_run = workflow_engine.get_run(run_id) or run
+        snapshot = {"type": "workflow_snapshot", "seq": latest, "run": current_run.to_dict()}
+        yield _sse_frame(snapshot)
+
+        if current_run.status.value in {"completed", "failed", "cancelled"}:
+            return
+
+        seen_seq = latest
+        if resume_cursor > 0:
+            for missed in session_bus.history_since(session.id, after_seq=resume_cursor):
+                m_seq = int(missed.get("seq", 0) or 0)
+                if m_seq <= latest and _matches_run(missed):
+                    seen_seq = max(seen_seq, m_seq)
+                    yield _sse_frame(missed)
+                    if missed.get("type") in {"workflow_completed", "workflow_cancelled"}:
+                        return
+
         async for event in session_bus.subscribe(session.id):
-            if event.get("run_id") == run_id or (event.get("run") or {}).get("id") == run_id:
-                yield f"data: {json.dumps(event)}\n\n"
+            e_seq = int(event.get("seq", 0) or 0)
+            if e_seq and e_seq <= seen_seq:
+                continue
+            if _matches_run(event):
+                if e_seq:
+                    seen_seq = e_seq
+                yield _sse_frame(event)
                 if event.get("type") in {"workflow_completed", "workflow_cancelled"}:
                     break
 

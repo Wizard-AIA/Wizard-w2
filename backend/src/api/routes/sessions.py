@@ -5,8 +5,16 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from src.api.deps import SESSION_HEADER, get_session, require_api_key
-from src.api.schemas import ReportResponse, SessionResponse
+from src.api.schemas import (
+    ReportResponse,
+    SessionExportResponse,
+    SessionListItem,
+    SessionListResponse,
+    SessionResponse,
+    WorkflowRunResponse,
+)
 from src.core.analysis.reports import ReportMode
+from src.core.database import db_mgr
 from src.core.reporting import reporting_engine
 from src.core.session import Session, session_manager
 
@@ -14,10 +22,46 @@ from src.core.session import Session, session_manager
 router = APIRouter(prefix="/api", tags=["session"], dependencies=[Depends(require_api_key)])
 
 
-@router.get("/sessions", dependencies=[Depends(require_api_key)])
-async def list_sessions(limit: int = 50) -> dict:
+@router.get("/sessions", response_model=SessionListResponse, dependencies=[Depends(require_api_key)])
+async def list_sessions(limit: int = 50) -> SessionListResponse:
     """Lists durable registered sessions ordered by most recent activity."""
-    return {"sessions": session_manager.list_sessions(limit=max(1, min(int(limit), 200)))}
+    rows = session_manager.list_sessions(limit=max(1, min(int(limit), 200)))
+    return SessionListResponse(sessions=[SessionListItem(**row) for row in rows])
+
+
+@router.get(
+    "/sessions/{session_id}/export", response_model=SessionExportResponse, dependencies=[Depends(require_api_key)]
+)
+async def export_session_bundle(session_id: str) -> SessionExportResponse:
+    """Exports a durable session snapshot, chat history, and workflow runs as JSON."""
+    session = session_manager.resume(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found or expired. Create a new session and re-upload your data.",
+        )
+    messages = db_mgr.get_chat_messages(session.id, limit=500, include_meta=True)
+    wf_rows = db_mgr.list_workflow_runs(session_id=session.id, limit=100)
+    workflows = [
+        WorkflowRunResponse(
+            id=row["id"],
+            session_id=row["session_id"],
+            name=row["name"],
+            goal=row["goal"],
+            status=row["status"],
+            data_mode=row["data_mode"],
+            error=row["error"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+            dag=row["spec"],
+        )
+        for row in wf_rows
+    ]
+    return SessionExportResponse(
+        session=SessionResponse(**session.describe()),
+        messages=messages,
+        workflows=workflows,
+    )
 
 
 @router.post("/sessions/{session_id}/resume", response_model=SessionResponse, dependencies=[Depends(require_api_key)])

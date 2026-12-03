@@ -808,6 +808,34 @@ class SwarmTreeResponse(BaseModel):
     mailbox: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class WorkflowGateDecisionRequest(BaseModel):
+    approved: bool
+    resume: bool = True
+    background: bool = True
+
+
+class SessionListItem(BaseModel):
+    session_id: str
+    created_at: float
+    last_seen: float
+    active_dataset: str | None = None
+    data_mode: str = "local-only"
+    status: str = "active"
+    dataset_count: int = 0
+    document_count: int = 0
+    message_count: int = 0
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionListItem] = Field(default_factory=list)
+
+
+class SessionExportResponse(BaseModel):
+    session: SessionResponse
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+    workflows: list[WorkflowRunResponse] = Field(default_factory=list)
+
+
 class SQLQueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=20_000)
     connection_id: str | None = None
