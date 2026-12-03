@@ -1202,3 +1202,17 @@ async def test_code_that_verification_rejected_is_not_reused(loaded_session: Ses
 
     assert any("not trustworthy" in warning for warning in result.warnings), result.warnings
     assert [entry for entry in db_mgr.get_cache_entries() if entry["query"] == "total of column A"] == []
+
+
+async def test_a_failing_last_step_is_said_out_loud(loaded_session: Session, stub_llm) -> None:  # noqa: F811
+    """A live turn finished "completed" with no warning after its last code failed."""
+    broken = "```python\nprint(df['NOPE'].sum())\n```"
+    # Every later call gets the same broken program, so the turn ends on a failure.
+    stub_llm(
+        ["1. Try something", "```python\nprint(df['A'].sum())\n```", "ACTION: code\nGOAL: go further", *[broken] * 40]
+    )
+
+    result = await orchestrator.run(session=loaded_session, instruction="sum it", mode="auto", emitter=EventCollector())
+
+    assert result.status == "completed"
+    assert any("last analysis step failed" in warning for warning in result.warnings)

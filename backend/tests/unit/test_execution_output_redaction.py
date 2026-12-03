@@ -121,6 +121,22 @@ def test_an_error_keeps_its_type_and_code_facts(message: str, expected: str, abs
     assert absent not in safe
 
 
+def test_an_error_names_the_models_own_line_and_a_fixed_hint(frame: pd.DataFrame) -> None:
+    """A live run retried blind: the line given was inside pandas, with no cause."""
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "<string>", line 12, in <module>\n'
+        '  File "/lib/pandas/core/tools/datetimes.py", line 318, in to_datetime\n'
+        'ValueError: time data "Person3 Example" doesn\'t match format "%Y-%m-%d"'
+    )
+
+    safe = model_safe_execution_output(trace, [frame], error=True)
+
+    assert "line 12 of the code" in safe and "318" not in safe
+    assert "format='mixed'" in safe
+    assert "Person3" not in safe
+
+
 def test_nothing_is_withheld_without_data(frame: pd.DataFrame) -> None:
     assert model_safe_execution_output("12 rows", []) == "12 rows"
     assert model_safe_execution_output(None, [frame]) == ""

@@ -2979,6 +2979,12 @@ class AnalysisOrchestrator:
             await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
             return
 
+        code_steps = [step for step in state.investigation.steps if step.kind is ActionKind.CODE]
+        if code_steps and not code_steps[-1].ok and self._any_code_ran_ok(state):
+            note = "The last analysis step failed, so this answer rests on earlier steps and may be incomplete."
+            state.warnings.append(note)
+            await emit(emitter, EventType.WARNING, content=note)
+
         if (
             state.from_cache
             and state.cached_answer

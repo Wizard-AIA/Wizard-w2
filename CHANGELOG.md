@@ -92,6 +92,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Under schema-only, a failed run told the cloud model only the error type and
+  a line number inside pandas, so it retried blind. It now gets the line in its
+  own code and, for common failures, a fixed hint; message text still stays local.
+- A turn whose last code step failed could finish with no warning.
 - `wizard init --database-driver postgres` installed psycopg without
   SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
 - `/api/workflows/sql` answered a missing driver or a failed query on a

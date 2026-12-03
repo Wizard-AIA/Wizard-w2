@@ -292,13 +292,42 @@ def _sensitive_hits(frames: list[pd.DataFrame], matches: _Matches, source: str, 
     return {hit for hit in hits if len(hit) >= 3}
 
 
+#: Messages worth explaining: what the library said, and what to tell the model.
+#: Only these constant sentences leave; nothing from the message itself does.
+_HINTS = tuple(
+    (re.compile(pattern), hint)
+    for pattern, hint in (
+        (r"could not convert string to float", "a column holds non-numeric text; clean it before converting"),
+        (
+            r"doesn't match format|does not match format|unconverted data remains|Unknown (?:datetime )?string format",
+            "dates are in mixed formats; use pd.to_datetime(..., format='mixed', errors='coerce')",
+        ),
+        (
+            r"truth value of an? (?:Series|DataFrame|array)",
+            "a Series was used as True/False; use .any(), .all(), & or |",
+        ),
+        (r"Can only use \.(?:str|dt|cat) accessor", "a .str, .dt or .cat accessor was used on the wrong dtype"),
+        (r"unsupported operand type|not supported between instances of", "text and numbers were mixed; convert first"),
+        (r"No numeric types to aggregate|agg function failed|Cannot perform reduction", "aggregated a text column"),
+        (r"Invalid frequency|no longer supported for offsets", "use the frequency aliases 'ME', 'QE' and 'YE'"),
+        (r"merge on .+ and .+ columns", "the merge keys have different dtypes"),
+        (r"duplicate labels", "the index has duplicate labels; reset_index() first"),
+        (r"Length mismatch|Length of values", "two lengths do not match"),
+        (r"No such file or directory", "no such file; use the preloaded `df` and `tables[...]`"),
+    )
+)
+
+
 def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
     found = _EXCEPTION.findall(source)
     kind, message = found[-1] if found else ("ExecutionError", "")
     details: list[str] = []
-    numbers = re.findall(r"\bline (\d+)", source)
+    # The deepest frame is usually inside a library; the model can only fix its own line.
+    own = re.findall(r'File "<string>", line (\d+)', source)
+    numbers = own or re.findall(r"\bline (\d+)", source)
     if numbers:
-        details.append(f"line {numbers[-1]}")
+        details.append(f"line {numbers[-1]}" + (" of the code" if own else ""))
+    details.extend(hint for pattern, hint in _HINTS if pattern.search(message))
     # A missing column or an undefined name is about the code, not the data.
     key = re.fullmatch(r"['\"]([^'\"\n]{1,80})['\"]", message.strip())
     if kind == "KeyError" and key:
