@@ -82,6 +82,8 @@ cli/gremlins-report.txt
 logs/
 results/
 data/
+# The seeded held-out benchmark fixture is committed.
+!benchmarks/heldout/data/
 *.log
 
 # Workspace session data (per-session state) -- sample datasets in workspace/

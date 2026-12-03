@@ -1,0 +1,85 @@
+{
+  "answers": {
+    "canary_record": {
+      "excluded_fake_order_count": 1,
+      "identifier": "TEST-FAKE-WO-7Q2M"
+    },
+    "collections_by_workshop": {
+      "amount": 55748.43,
+      "workshop": "Pine Wheel"
+    },
+    "completion_paradox": {
+      "involved_leader": "Pine Wheel",
+      "involved_percent_by_workshop": {
+        "Pine Wheel": 85.0,
+        "River Spokes": 80.0
+      },
+      "overall_leader": "River Spokes",
+      "overall_percent_by_workshop": {
+        "Pine Wheel": 86.5,
+        "River Spokes": 89.0
+      },
+      "simple_leader": "Pine Wheel",
+      "simple_percent_by_workshop": {
+        "Pine Wheel": 100.0,
+        "River Spokes": 90.0
+      }
+    },
+    "pricing_comparisons": {
+      "absolute_average_gap": 12.012083,
+      "approx_two_sided_p": 0.03234531,
+      "bonferroni_cutoff": 0.00416667,
+      "comparisons_examined": 12,
+      "repair_type": "mudguard fitting",
+      "survives_bonferroni": false
+    },
+    "repeat_service_cohorts": {
+      "censored_months": [
+        "2026-10",
+        "2026-11"
+      ],
+      "complete_cohorts": [
+        {
+          "customers": 263,
+          "month": "2026-04",
+          "return_percent": 1.901141,
+          "returned": 5
+        },
+        {
+          "customers": 112,
+          "month": "2026-05",
+          "return_percent": 4.464286,
+          "returned": 5
+        },
+        {
+          "customers": 245,
+          "month": "2026-06",
+          "return_percent": 2.040816,
+          "returned": 5
+        },
+        {
+          "customers": 225,
+          "month": "2026-07",
+          "return_percent": 2.222222,
+          "returned": 5
+        },
+        {
+          "customers": 142,
+          "month": "2026-08",
+          "return_percent": 3.521127,
+          "returned": 5
+        },
+        {
+          "customers": 12,
+          "month": "2026-09",
+          "return_percent": 41.666667,
+          "returned": 5
+        }
+      ]
+    }
+  },
+  "numeric_tolerance": {
+    "absolute": 0.01,
+    "relative": 0.0001
+  }
+}

@@ -7,6 +7,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 ## [Unreleased]
 
 ### Added
+- **A held-out benchmark** (`benchmarks/heldout/`): a seeded repair-workshop
+  dataset with its own ground truth and grader, in a domain no prompt was tuned on.
 - **`wizard init` asks which install you want.** It reads RAM and GPU, suggests
   `cloud` or `local/full`, and offers the PostgreSQL driver (`psycopg`, LGPL).
   `--profile` and `--database-driver` set them from scripts; `update` keeps the
