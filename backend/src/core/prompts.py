@@ -146,7 +146,10 @@ def _quality_warnings(df: pd.DataFrame, columns: list[str]) -> str:
             if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
                 try:
                     sample = series.dropna().head(5)
-                    if not sample.empty and pd.to_datetime(sample, errors="coerce", format="mixed").notna().all():
+                    if (
+                        not sample.empty
+                        and pd.to_datetime(sample, errors="coerce", format="mixed", utc=True).notna().all()
+                    ):
                         warnings.append(
                             f"- `{column}` looks like dates stored as text. Convert with `pd.to_datetime()` first."
                         )
@@ -544,7 +547,8 @@ def create_prompt(
             "4. If a type or float conversion failed, explicitly filter numeric columns (e.g. df.select_dtypes(include='number')) or cast appropriately.\n"
             "5. If an estimator failed on NaNs, drop or impute nulls before fitting.\n"
             "6. If an attribute does not exist on a library object, use the official API (e.g. statsmodels for p-values, sklearn for predictions).\n"
-            "7. For mixed-format date strings, parse with `pd.to_datetime(series, format='mixed', errors='coerce')`.\n"
+            "7. For mixed-format date strings, parse with "
+            "`pd.to_datetime(series, format='mixed', errors='coerce', utc=True).dt.tz_localize(None)`.\n"
             "8. Optional libraries may be unavailable; guard each optional import with `try/except ImportError` and use an available alternative.\n"
             "Emit the complete, corrected Python script in a ```python block. Do not apologize and do not output conversational text.\n"
             "</error_handling>\n"
@@ -595,7 +599,7 @@ Engineering Standards:
 - Type Safety & Aggregations: Always isolate numeric columns before computing correlations, covariance, or mathematical reductions (e.g. `num_df = df.select_dtypes(include='number')` or specify `numeric_only=True` in pandas methods like `.corr()`, `.mean()`, `.median()`, `.std()`).
 - Estimator & Modeling Hygiene: Statistical and ML estimators require clean, numeric, complete matrices. Always inspect and resolve missing values (`.dropna()` or explicit imputation) and encode categorical features before fitting.
 - API Contracts (only for libraries listed above): Use `scikit-learn` for predictive modeling, cross-validation and metrics; its linear `coef_` is 2D for classifiers, so index it before building a Series. Use `statsmodels.api` for hypothesis tests, p-values and confidence intervals. Without them, use numpy, scipy or pandas. Never access non-existent estimator attributes.
-- Mixed dates: Parse with `pd.to_datetime(series, format='mixed', errors='coerce')` and print how many values failed to parse.
+- Mixed dates: Parse with `pd.to_datetime(series, format='mixed', errors='coerce', utc=True).dt.tz_localize(None)` and print how many values failed to parse.
 - Defensive Schema Grounding: Reference only columns explicitly present in `<schema>`. Verify column existence in `df.columns` before indexing. Never guess, pluralize, or assume column names.
 - Avoid `SettingWithCopyWarning` by using `.copy()` or explicit `.loc[row_indexer, col_indexer]` indexing.
 </available_libraries>

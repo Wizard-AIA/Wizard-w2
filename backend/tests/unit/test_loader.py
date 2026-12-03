@@ -302,6 +302,25 @@ def test_date_normalization_uses_column_evidence_for_mixed_formats() -> None:
     ]
 
 
+def test_utc_stamps_are_read_beside_plain_and_slash_dates() -> None:
+    """One column of all three stayed text, and every live model hit "Mixed timezones"."""
+    df = pd.DataFrame({"order_date": ["2026-01-01", "13/01/2026", "2026-03-05T10:20:30Z", None]})
+
+    result = normalize_date_columns(df.copy())
+
+    assert result["order_date"].dt.strftime("%Y-%m-%d %H:%M").tolist()[:3] == [
+        "2026-01-01 00:00",
+        "2026-01-13 00:00",
+        "2026-03-05 10:20",
+    ]
+
+
+def test_a_non_utc_offset_is_left_as_written() -> None:
+    df = pd.DataFrame({"order_date": ["2026-01-01", "2026-03-05T10:20:30+05:30"]})
+
+    assert normalize_date_columns(df.copy())["order_date"].tolist() == df["order_date"].tolist()
+
+
 def test_date_normalization_does_not_guess_ambiguous_slash_order() -> None:
     df = pd.DataFrame({"order_date": ["01/11/2026", "02/11/2026"]})
     result = normalize_date_columns(df.copy())

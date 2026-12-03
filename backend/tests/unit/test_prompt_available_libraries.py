@@ -17,4 +17,4 @@ def test_code_prompt_qualifies_optional_libraries_and_mixed_dates(monkeypatch) -
     assert "API Contracts (only for libraries listed above)" in prompt
     assert "use duckdb only when listed above" in prompt
     assert "Do not import a library that is not listed above" in prompt
-    assert "pd.to_datetime(series, format='mixed', errors='coerce')" in prompt
+    assert "pd.to_datetime(series, format='mixed', errors='coerce', utc=True).dt.tz_localize(None)" in prompt

@@ -181,6 +181,10 @@ _DATE_FORMATS = (
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%dT%H:%M:%S",
     "%Y-%m-%dT%H:%M:%S.%f",
+    # UTC stamps are read as that clock time, so they sit beside plain dates.
+    # Other offsets are left as written.
+    "%Y-%m-%dT%H:%M:%SZ",
+    "%Y-%m-%dT%H:%M:%S.%fZ",
     "%Y-%m-%d %H:%M:%S.%f",
     "%Y/%m/%d",
     "%Y/%m/%d %H:%M:%S",

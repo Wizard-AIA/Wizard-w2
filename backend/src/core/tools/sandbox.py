@@ -95,7 +95,7 @@ class SandboxSession(DaemonClient):
         return _connect_host(), int(self.port or DAEMON_PORT)
 
     def start(self):
-        """Creates the container and waits for the daemon to accept connections."""
+        """Creates the container and waits for the daemon to answer."""
         if self.container is not None:
             return
 
@@ -202,14 +202,20 @@ class SandboxSession(DaemonClient):
         return str(self.workspace_dir)
 
     def _wait_ready(self, timeout: float = 15.0) -> bool:
+        """Waits for a reply to a ping, not just for the port.
+
+        Docker's port proxy accepts connections as soon as the container is up,
+        while the daemon is still importing pandas, so the first real request
+        was reset.
+        """
         deadline = time.time() + timeout
-        host, port = self.endpoint()
         while time.time() < deadline:
             try:
-                with socket.create_connection((host, port), timeout=0.5):
+                if self._request({"action": "ping"}).get("pong"):
                     return True
-            except OSError:
-                time.sleep(0.2)
+            except Exception as exc:
+                logger.debug("Sandbox daemon is not answering yet", session=self.session_id, error=str(exc))
+            time.sleep(0.2)
         return False
 
     def _put_file(self, path: str, content: str):

@@ -875,3 +875,23 @@ def test_a_skill_file_cannot_state_its_own_provenance(tmp_path: Path) -> None:
 
     assert skill.source_url is None
     assert skill.pinned_sha is None
+
+
+def test_a_sandbox_is_not_ready_until_the_daemon_answers(monkeypatch) -> None:
+    """Docker's proxy accepted the connection early, so every first run was reset."""
+    session = SandboxSession.__new__(SandboxSession)
+    session.session_id = "s"
+    replies = [ConnectionResetError("reset by peer"), ConnectionResetError("reset by peer"), {"pong": True}]
+    asked: list[str] = []
+
+    def request(payload, on_stdout=None):
+        asked.append(payload["action"])
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(session, "_request", request)
+
+    assert session._wait_ready(timeout=5) is True
+    assert asked == ["ping", "ping", "ping"]

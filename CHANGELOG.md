@@ -100,6 +100,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 - A turn whose last code step failed could finish with no warning.
 - `wizard init --database-driver postgres` installed psycopg without
   SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
+- With the Docker backend, the first run of every session was reset: readiness
+  only checked the port, which Docker opens before the daemon is listening.
+- A date column mixing plain dates and `...Z` UTC stamps stayed text, and code
+  parsing it failed with "Mixed timezones". The `Z` form is now read at load,
+  and the date advice given to models handles mixed zones.
 - `qwen3:4b` printed its whole chain of thought as the answer: its template
   ignores "do not think". Models like that now keep the thought separate and get
   room for it.

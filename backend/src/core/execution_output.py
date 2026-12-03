@@ -298,9 +298,10 @@ _HINTS = tuple(
     (re.compile(pattern), hint)
     for pattern, hint in (
         (r"could not convert string to float", "a column holds non-numeric text; clean it before converting"),
+        (r"Mixed timezones", "pass utc=True to pd.to_datetime, then .dt.tz_localize(None)"),
         (
             r"doesn't match format|does not match format|unconverted data remains|Unknown (?:datetime )?string format",
-            "dates are in mixed formats; use pd.to_datetime(..., format='mixed', errors='coerce')",
+            "dates are in mixed formats; use pd.to_datetime(..., format='mixed', errors='coerce', utc=True)",
         ),
         (
             r"truth value of an? (?:Series|DataFrame|array)",

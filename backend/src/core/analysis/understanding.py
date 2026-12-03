@@ -216,7 +216,8 @@ def check_join_keys(tables: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
 
 def temporal_coverage(df: pd.DataFrame, column: str) -> dict[str, Any]:
     """Date range and density of a time column -- gaps here silently bias a trend or forecast."""
-    series = pd.to_datetime(df[column], errors="coerce", format="mixed").dropna()
+    # utc=True: a column mixing zoned and plain dates raises without it.
+    series = pd.to_datetime(df[column], errors="coerce", format="mixed", utc=True).dt.tz_localize(None).dropna()
     if series.empty:
         return {"column": column, "rows": 0}
     return {
