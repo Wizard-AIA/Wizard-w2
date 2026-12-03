@@ -179,3 +179,20 @@ def test_inequality_pvalue_threshold_grounding() -> None:
     assert report.ok, f"Unexpected ungrounded: {report.ungrounded}"
     assert report.checked == 1
     assert report.grounded == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok"),
+    [
+        ("Rates were 85%, 90.00% and 86.57%.", True),
+        ("The rate was 88%.", False),
+        # Without the percent sign it is a different number.
+        ("We handled 85 jobs.", False),
+        # 1.00 is a count or a ratio of one, not evidence for any percentage.
+        ("The rate was 99.5%.", False),
+    ],
+)
+def test_a_percentage_of_a_printed_fraction_is_grounded(answer: str, ok: bool) -> None:
+    output = "involved 0.85\nsimple 0.90\nshare 0.865672\nrows 1.00"
+
+    assert check_grounding(answer, output).ok is ok

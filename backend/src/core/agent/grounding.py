@@ -212,7 +212,8 @@ def check_grounding(answer: str, executed_output: str, instruction: str = "") ->
     """Verifies each number in ``answer`` traces to output or to the question.
 
     A number counts as grounded when it appears in the executed output exactly,
-    when some output value rounds to it, when formatted in LaTeX scientific
+    when some output value rounds to it, when it is a percentage of a printed
+    fraction, when formatted in LaTeX scientific
     notation matching calculated values, when expressing a bounding inequality
     for zero/near-zero p-values (< 0.0001), or when the user put it in the question
     themselves ("show me the top 20" legitimises a 20 in the reply).
@@ -258,7 +259,13 @@ def check_grounding(answer: str, executed_output: str, instruction: str = "") ->
         report.checked += 1
 
         scale = _scale_at(answer, match.start())
-        if normalised in asked or any(_matches(token, value, scale) for value in observed):
+        percent = answer.startswith("%", match.end())
+        if (
+            normalised in asked
+            or any(_matches(token, value, scale) for value in observed)
+            # Code prints a rate as 0.85 and the answer writes 85%.
+            or (percent and any(_matches(token, value * 100) for value in observed if 0 < abs(value) < 1))
+        ):
             report.grounded += 1
             report.grounded_values.append(token)
             continue

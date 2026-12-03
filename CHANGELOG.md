@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- A percentage written from a printed fraction (`0.85` as 85%) was flagged as a
+  figure that appears in no output.
 - The planner and coder are now told when a loaded table repeats whole rows, so
   totals are not inflated by duplicates carried through a join.
 - Code that verification rejected is no longer cached, so a repeat cannot serve
