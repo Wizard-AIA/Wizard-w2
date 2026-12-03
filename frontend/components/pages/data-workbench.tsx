@@ -500,7 +500,7 @@ function DatasetPolicyRow({
       value: null,
       title: `Follow the session setting (currently ${mode.schema_only ? "schema only" : "full data"})`,
     },
-    { key: "schema", label: "Schema only", value: true, title: "Names and types reach cloud models; values do not" },
+    { key: "schema", label: "Schema only", value: true, title: "Schema and computed summaries reach cloud models; row-level values are filtered" },
     { key: "full", label: "Full data", value: false, title: "Sample rows and distributions reach cloud models" },
   ]
 

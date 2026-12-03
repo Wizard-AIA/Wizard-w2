@@ -96,6 +96,7 @@ from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
 from src.core.data_mode import should_redact, tool_allowed, tool_refusal
 from src.core.execution import ExecutionResult
+from src.core.execution_output import model_safe_execution_output
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
@@ -410,6 +411,16 @@ class AnalysisOrchestrator:
         URL endpoints configured for Ollama or OpenAI-compatible providers.
         """
         return AnalysisOrchestrator._session_requires_redaction(session, session.models.provider_for(role))
+
+    @staticmethod
+    def _output_for_model(session: Session, role: str, text: str | None, *, error: bool = False) -> str:
+        """Filter execution text only when this prompt's destination requires it."""
+        if not AnalysisOrchestrator._redact_for(session, role):
+            return text or ""
+        if not text:
+            return ""
+        frames = [handle.df for handle in session.datasets.values()]
+        return model_safe_execution_output(text, frames, error=error)
 
     @staticmethod
     def _memory_policy_scope(session: Session) -> str:
@@ -934,7 +945,11 @@ class AnalysisOrchestrator:
             state.instruction,
             history=session.history_prompt(limit=6, redact_sensitive=redact),
             dataset=dataset_brief(session),
-            last_task=render_last_task(last_task, redact_sensitive=redact),
+            last_task=self._output_for_model(
+                session,
+                "manager",
+                render_last_task(last_task, redact_sensitive=redact),
+            ),
             needs_data=route.needs_data or (route.escalate and not session.has_data),
             can_escalate=can_escalate,
         )
@@ -1163,10 +1178,14 @@ class AnalysisOrchestrator:
             # distill means it thinks twice -- once natively and once to order --
             # for a plan that the loop is about to revise from real output anyway.
             mode="fast" if state.mode == "fast" or budget.tier == "compact" else "standard",
-            memory_context=working_memory.get_context_string(
-                state.instruction,
-                session_id=session.id,
-                policy_scope=policy_scope,
+            memory_context=self._output_for_model(
+                session,
+                "manager",
+                working_memory.get_context_string(
+                    state.instruction,
+                    session_id=session.id,
+                    policy_scope=policy_scope,
+                ),
             ),
             previous_code=previous_code if self.is_visual_revision(state.instruction, previous_code) else None,
             session_id=session.id,
@@ -1510,12 +1529,12 @@ class AnalysisOrchestrator:
 
         prompt = create_decision_prompt(
             instruction=state.instruction,
-            plan=state.plan,
-            transcript=state.investigation.render(budget.observation_chars),
+            plan=self._output_for_model(session, "manager", state.plan),
+            transcript=self._output_for_model(session, "manager", state.investigation.render(budget.observation_chars)),
             iteration=iteration,
             remaining=remaining,
             allowed=[kind.value for kind in allowed],
-            findings=state.investigation.findings,
+            findings=[self._output_for_model(session, "manager", item) for item in state.investigation.findings],
             max_subagents=budget.max_subagents,
         )
 
@@ -1774,8 +1793,8 @@ class AnalysisOrchestrator:
 
         prompt = create_reflection_prompt(
             state.instruction,
-            state.plan,
-            state.investigation.render(budget.observation_chars),
+            self._output_for_model(session, "manager", state.plan),
+            self._output_for_model(session, "manager", state.investigation.render(budget.observation_chars)),
         )
         try:
             revised = await llm_provider.acomplete(
@@ -2365,7 +2384,7 @@ class AnalysisOrchestrator:
             # earlier steps had already computed.
             instruction = (
                 f"Overall question: {state.instruction}\n\n"
-                f"Work already done:\n{state.investigation.render(budget.observation_chars)}\n\n"
+                f"Work already done:\n{self._output_for_model(session, 'worker', state.investigation.render(budget.observation_chars))}\n\n"
                 f"Your task now: {goal}\n\n"
                 "Variables defined by earlier successful steps are still in scope. "
                 "Write code for THIS task only."
@@ -2388,8 +2407,8 @@ class AnalysisOrchestrator:
         prompt = create_prompt(
             instruction,
             session.df,
-            plan=state.plan,
-            previous_error=state.error,
+            plan=self._output_for_model(session, "worker", state.plan),
+            previous_error=self._output_for_model(session, "worker", state.error, error=True),
             catalog=session.catalog,
             few_shot_examples=few_shot_examples,
             previous_code=previous_code if self.is_visual_revision(state.instruction, previous_code) else None,
@@ -2554,7 +2573,11 @@ class AnalysisOrchestrator:
             status, detail = cached
         else:
             try:
-                verification_prompt = create_verification_prompt(state.instruction, state.code, state.output)
+                verification_prompt = create_verification_prompt(
+                    state.instruction,
+                    state.code,
+                    self._output_for_model(session, "worker", state.output, error=bool(state.error)),
+                )
                 raw = await llm_provider.acomplete(
                     verification_prompt,
                     role=LLMRole.WORKER,
@@ -2800,14 +2823,23 @@ class AnalysisOrchestrator:
         state.phase = Phase.REVIEWING
         await emit(emitter, EventType.STEP_START, id="review", label="Reviewing results", kind="review")
 
+        review_plan = self._output_for_model(session, "manager", state.plan)
+        review_output = self._output_for_model(session, "manager", state.output, error=bool(state.error))
         guard = ReviewGuard(
             data_mode=session.data_mode,
             session_id=session.id,
-            redact=self._redact_for(session, "manager"),
             record=state.trace.record_call,
         )
         tasks: list[asyncio.Task] = [
-            asyncio.ensure_future(self.council.adjudicate(state.plan, state.code, state.output, session.models, guard))
+            asyncio.ensure_future(
+                self.council.adjudicate(
+                    review_plan,
+                    state.code,
+                    review_output,
+                    session.models,
+                    guard,
+                )
+            )
         ]
         if settings.VISION_ENABLED and state.image:
             if self._redact_for(session, "vision"):
@@ -2901,16 +2933,21 @@ class AnalysisOrchestrator:
         prompt = create_answer_prompt(
             state.instruction,
             state.code or "# No code was needed: this was answered from the dataset's schema and profile.",
-            state.output,
-            state.plan,
-            findings=state.investigation.findings,
-            assumptions=state.investigation.assumptions,
-            verification=state.verification,
+            self._output_for_model(session, "manager", state.output, error=bool(state.error)),
+            self._output_for_model(session, "manager", state.plan),
+            findings=[self._output_for_model(session, "manager", item) for item in state.investigation.findings],
+            assumptions=[self._output_for_model(session, "manager", item) for item in state.investigation.assumptions],
+            verification=self._output_for_model(session, "manager", state.verification),
             critic_findings=[
-                entry["message"] for entry in state.analysis.critic_findings if entry["severity"] != "info"
+                self._output_for_model(session, "manager", entry["message"])
+                for entry in state.analysis.critic_findings
+                if entry["severity"] != "info"
             ],
             confidence_verdict=(state.analysis.confidence or {}).get("verdict"),
-            confidence_reasons=(state.analysis.confidence or {}).get("reasons"),
+            confidence_reasons=[
+                self._output_for_model(session, "manager", str(reason))
+                for reason in (state.analysis.confidence or {}).get("reasons", [])
+            ],
         )
 
         chunks: list[str] = []

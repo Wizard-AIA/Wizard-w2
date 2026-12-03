@@ -37,6 +37,7 @@ from src.core.agent.consent import consent_broker
 from src.core.data_mode import DataPolicy, check_provider, normalize as normalize_data_mode
 from src.core.database import db_mgr
 from src.core.execution import CodeExecutor, isolation_for
+from src.core.execution_output import model_safe_execution_output
 from src.core.infra.session_bus import session_bus
 from src.core.ingest.documents import (
     ContextDocument,
@@ -796,6 +797,10 @@ class Session:
         text = (message.get("content") or "").strip()
         if message["role"] != "assistant":
             return f"{speaker}: {self._compact_text(text, max(120, budget))}" if text else ""
+        if redact_sensitive and text:
+            # An error message quotes values; the user's copy keeps it.
+            text = re.sub(r"(?m)^Last error: .*$", "Last error: withheld.", text)
+            text = model_safe_execution_output(text, (handle.df for handle in self.datasets.values()))
 
         meta = message.get("meta") if isinstance(message.get("meta"), dict) else {}
         msg_id = message.get("id")

@@ -269,7 +269,7 @@ export function SettingsWorkbench() {
               <label className="flex items-center justify-between p-3 rounded-lg border border-border bg-muted/20 hover:bg-muted/40 cursor-pointer transition-colors">
                 <div>
                   <span className="block text-[13px] font-medium text-foreground">Schema-Only Mode</span>
-                  <span className="block text-[11.5px] text-muted-foreground">Withhold raw data rows from cloud prompts</span>
+                  <span className="block text-[11.5px] text-muted-foreground">Filter row-level values from cloud prompts; computed summaries can still be shared</span>
                 </div>
                 <input
                   type="checkbox"

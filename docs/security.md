@@ -42,9 +42,26 @@ telling the model values were withheld.
 turn. Under `hybrid` with a cloud manager and a local worker, the planner is
 redacted and the code generator is not.
 
-**Execution output is deliberately *not* redacted.** The answer is synthesised
-from real stdout by `create_answer_prompt`; withholding it would leave the
-answering model nothing to answer from.
+Execution output is filtered at each model boundary when that prompt's role is
+cloud-bound under `schema_only` (`core/execution_output.py`). The output is
+compared with the loaded data rather than judged by its layout:
+
+- a line holding two cells of one data row, one of them unique, is dropped;
+- five or more unique cells of one column (a column dump) are dropped;
+- values of identifier, contact, person-name and free-text columns are masked
+  as `<redacted>`, as are email addresses;
+- an error keeps its type, line number and any column or code name it mentions,
+  not its message.
+
+Computed summaries, grouped totals and category labels reach the model so it can
+answer. Local model calls and sessions with `schema_only` off get the original
+output, and the UI always shows it in full.
+
+This is best effort, not anonymisation. Values the code transformed, encoded or
+derived (rounded, for example) are not recognised, up to four values of one
+column can pass, a printout of only common values (for example two
+category columns) can pass, an aggregate can imply something about a person, and
+a summary line that happens to repeat a row's cells is withheld.
 
 Settable **per source** as well as per session (`DataPolicy.per_dataset`).
 "Follow default" is a real third state. An override is dropped with its

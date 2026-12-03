@@ -211,7 +211,7 @@ orient (plan) → [plan gate] → loop → verify → answer
 
 - `generate_system_context(..., redact=True)` keeps schema, drops values.
 - Decided **per prompt**, from the provider that prompt goes to. Not once per turn.
-- **Execution output is not redacted** (the answer is synthesised from it).
+- Under schema-only, model-bound execution output goes through `core/execution_output.py`: rows, column dumps, identifier/PII/free-text values and error messages are withheld, summaries pass. Any new path that puts output, observations or errors into a prompt must call `_output_for_model`. The UI keeps the full output. Best effort, not a guarantee.
 - Per-source overrides via `DataPolicy.per_dataset`.
 
 ### Credentials

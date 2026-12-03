@@ -61,18 +61,6 @@ class _RecordingLLM:
 CLAIM = ("run a t-test", "stats.ttest_ind(a, b)", "The groups differ significantly.")
 
 
-async def test_a_reviewer_asks_nothing_when_the_policy_keeps_values_off_its_model(monkeypatch) -> None:
-    from src.core.agent.council import ReviewGuard
-
-    llm = _RecordingLLM()
-    monkeypatch.setattr("src.core.agent.council.llm_provider", llm)
-
-    review = await StatisticianAgent().review(*CLAIM, guard=ReviewGuard(redact=True))
-
-    assert llm.calls == [], "execution output must not go to a model the policy does not trust with values"
-    assert review["feedback"], "the deterministic finding stands without the model"
-
-
 async def test_a_reviewer_carries_the_data_mode_and_session_and_reports_its_call(monkeypatch) -> None:
     from src.config import settings
     from src.core.agent.council import ReviewGuard

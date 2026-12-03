@@ -35,17 +35,14 @@ if TYPE_CHECKING:  # `src.core.session` pulls in the executor; keep that out of 
 class ReviewGuard:
     """What a reviewer's model call must respect. Built by the orchestrator each turn.
 
-    A reviewer is a model call like any other: it reads execution output, so it
-    is bound by the session's data mode and data policy exactly as the manager
-    is. Without a guard (a test, a script) a reviewer asks with no session facts,
+    A reviewer is a model call like any other, bound by the session's data mode.
+    The data policy is applied to what it is handed: the orchestrator filters
+    execution output before a cloud reviewer sees it. Without a guard (a test, a script) a reviewer asks with no session facts,
     as it always did.
     """
 
     data_mode: str | None = None
     session_id: str | None = None
-    #: The reviewer's model is one the data policy does not trust with values.
-    #: A reviewer that would have to send output then does not ask.
-    redact: bool = False
     #: Reports the call to the turn's trace: (purpose, budget, prompt chars, model).
     record: Callable[[str, int, int, str], None] | None = None
 
@@ -72,11 +69,6 @@ class SpecialistAgent:
         models: ModelPreferences | None = None,
         guard: ReviewGuard | None = None,
     ) -> str:
-        if guard is not None and guard.redact:
-            # The prompt carries execution output. Under a schema-only policy with
-            # a cloud model that is a leak, so the deterministic findings stand alone.
-            logger.debug("Specialist LLM review skipped by the data policy", agent=self.name)
-            return ""
         # Specialists used to always run on the configured default model, which
         # quietly ignored the user's choice for the rest of the session.
         role_name = role.value
