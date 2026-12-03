@@ -196,9 +196,16 @@ cd cli && go build -o wizard ./cmd/wizard && cd ..
 
 See [cli/README.md](https://github.com/Wizard-AIA/Wizard-w2/blob/master/cli/README.md) for the full subcommand reference. Or do it by hand:
 
+In one terminal, from the repository root:
+
 ```bash
 uv pip install --system -r requirements.txt -r requirements-local.txt
 cd backend && uvicorn src.api.api:app --port 8000
+```
+
+In a second terminal, also from the repository root:
+
+```bash
 cd frontend && pnpm install && pnpm dev
 ```
 
@@ -247,11 +254,16 @@ docker compose up --build -d
 
 Open **http://localhost:3000**. API docs are at **http://localhost:8000/docs**. Already extracted a release zip instead of cloning? The same `docker-compose.yml` is in it — just run the command from inside the extracted folder.
 
-The ports are published on `127.0.0.1` only, so nothing is reachable from another machine. To serve your network, set `WIZARD_BIND_ADDRESS` (the backend mounts the Docker socket and runs generated code, so also set `API_KEY` and put it behind the `production` nginx profile). Redis stays on loopback either way, because it has no password.
+The ports are published on `127.0.0.1` only, so nothing is reachable from another machine. To serve your network, choose the Wizard machine's reachable IP or hostname and set it as `WIZARD_HOST` below. The frontend API URL is compiled into its browser bundle, so it must point to that host; CORS must allow the browser's site origin. The backend mounts the Docker socket and runs generated code, so also set `API_KEY` and put it behind the `production` nginx profile. Redis stays on loopback either way, because it has no password.
 
 ```bash
+export WIZARD_HOST=192.168.1.10 # Replace with this machine's reachable IP or hostname.
+export NEXT_PUBLIC_API_URL="http://${WIZARD_HOST}:8000"
+export CORS_ALLOW_ORIGINS="http://${WIZARD_HOST}"
 WIZARD_BIND_ADDRESS=0.0.0.0 API_KEY=change-me docker compose --profile production up --build -d
 ```
+
+Open `http://${WIZARD_HOST}` from another machine. Rebuild with `--build` whenever `NEXT_PUBLIC_API_URL` changes.
 
 ### Disk space
 
@@ -278,7 +290,7 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env`. Everything 
 | `AGENT_VERIFY` | `True` | Recompute the headline result a second way |
 | `AGENT_GROUNDING_CHECK` | `True` | Flag figures that appear in no execution output |
 | `CONTEXT_DOCS_ENABLED` | `True` | Accept reference documents alongside the data |
-| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Where Ollama lives |
+| `OLLAMA_BASE_URL` | Container: `http://host.docker.internal:11434`; host install: leave unset or use `http://127.0.0.1:11434` | Where Ollama lives. `host.docker.internal` is for a backend running in Docker; an explicit host-install URL should use loopback. |
 | `LMSTUDIO_BASE_URL` | `http://host.docker.internal:1234` | Where LM Studio lives (root, not `/v1`) |
 | `PLOT_FORMAT` | `html` | `html` for interactive Plotly, `png` for static |
 | `EXECUTION_BACKEND` | `host` | `host` (subprocess, no Docker), `docker` or `inprocess` |

@@ -30,28 +30,30 @@ services:
       # thread count, sandbox memory and the session cap from them. Name a
       # profile (laptop | server | hpc) to pin it instead.
       - SYSTEM_PROFILE=${SYSTEM_PROFILE:-auto}
-      - API_PROVIDER=${API_PROVIDER:-ollama}
+      # A bare name passes your shell's value through and sets nothing when it
+      # is unset, so backend/.env decides. `${X:-default}` would override it.
+      - API_PROVIDER
       # Empty means "use whatever this provider has installed", discovered at
       # runtime. Set one to pin it. Hardcoding a tag here made two specific
       # Ollama models load-bearing, and neither exists on LM Studio or a gateway.
-      - MODEL_NAME=${MODEL_NAME:-}
-      - WORKER_MODEL_NAME=${WORKER_MODEL_NAME:-}
-      - VISION_MODEL_NAME=${VISION_MODEL_NAME:-}
+      - MODEL_NAME
+      - WORKER_MODEL_NAME
+      - VISION_MODEL_NAME
       # auto | compact | balanced | full — sizes the agent's iteration budget to
       # the model behind it. auto infers it from the model's parameter count.
       - AGENT_TIER=${AGENT_TIER:-auto}
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_BASE_URL
       # LM Studio serves loopback only until "Serve on Local Network" is enabled,
       # so this address is unreachable from the container until you turn that on.
-      - LMSTUDIO_BASE_URL=${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234}
-      - LMSTUDIO_API_KEY=${LMSTUDIO_API_KEY:-}
+      - LMSTUDIO_BASE_URL
+      - LMSTUDIO_API_KEY
       - PLOT_FORMAT=${PLOT_FORMAT:-html}
       # Restrict to the frontend origin. A wildcard here would also disable
       # credentialed requests, which browsers reject outright.
-      - CORS_ALLOW_ORIGINS=${CORS_ALLOW_ORIGINS:-http://localhost:3000}
+      - CORS_ALLOW_ORIGINS=${CORS_ALLOW_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       # Set to require X-API-Key on mutating routes. Empty means open, which is
       # the right default for a local-only deployment.
-      - API_KEY=${API_KEY:-}
+      - API_KEY
       # Empty by default: the in-process queue and cache need no extra service.
       - REDIS_URL=${REDIS_URL:-}
       # host | docker | inprocess. `host` is the default everywhere else, but a
@@ -98,6 +100,8 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     # Loopback only unless WIZARD_BIND_ADDRESS says otherwise (see backend).
     ports:
       - "${WIZARD_BIND_ADDRESS:-127.0.0.1}:3000:3000"
