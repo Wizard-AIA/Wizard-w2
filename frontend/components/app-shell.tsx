@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from "react"
 import { AnimatedOrb } from "@/components/animated-orb"
 import { DataModeControl } from "@/components/data-mode-control"
 import { SoundToggle } from "@/components/sound-toggle"
+import { sandboxStatus } from "@/lib/sandbox-status"
 import { preloadSounds } from "@/lib/use-sound"
 import { cn } from "@/lib/utils"
 import { useWorkspace } from "@/lib/workspace-context"
@@ -237,13 +238,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="mb-2 space-y-1.5 px-1">
             <StatusRow
               label="Sandbox"
-              value={config ? (config.sandbox_available ? "Container" : "Degraded") : "…"}
-              tone={config ? (config.sandbox_available ? "ok" : "warn") : "muted"}
-              title={
-                config?.sandbox_available
-                  ? "Generated code runs in a per-session Docker container."
-                  : "Docker is unreachable, so code runs in a restricted in-process interpreter."
-              }
+              value={config ? sandboxStatus(config).label : "…"}
+              tone={config ? (sandboxStatus(config).ok ? "ok" : "warn") : "muted"}
+              title={config ? sandboxStatus(config).title : ""}
             />
             <StatusRow
               label="Queue"

@@ -50,6 +50,7 @@ from src.core.llm.reasoning import looks_like_reasoning_model
 from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.permissions import CATEGORIES, describe_profile, normalize as normalize_profile
 from src.core.security.sandbox import capability as sandbox_capability
+from src.core.security.sandbox.status import confinement
 from src.core.session import Session, session_manager
 from src.core.tools import runtime as runtime_backend
 from src.providers import exists as provider_exists
@@ -80,19 +81,18 @@ async def health_live() -> dict[str, str]:
 @router.get("/health/ready", response_model=HealthDetailResponse)
 async def health_ready() -> JSONResponse:
     backend = runtime_backend.active_backend()
-    sandbox_available = backend == "docker"
+    confined = await asyncio.to_thread(confinement, backend)
     checks: dict[str, str] = {}
     is_ready = True
 
-    # A host subprocess prevents a generated-code crash from taking down the
-    # API process, but it is not equivalent to the container confinement this
-    # production profile promises. Keep it useful for development while making
-    # the production readiness contract precise and fail-closed.
+    # An OS sandbox is not the container confinement the production profile
+    # promises. Keep it useful for development while making the production
+    # readiness contract precise and fail-closed.
     if settings.ENV == "prod" and backend != "docker":
         checks["execution_confinement"] = "docker backend required for production readiness"
         is_ready = False
     else:
-        checks["execution_confinement"] = "ok" if backend == "docker" else "development host subprocess"
+        checks["execution_confinement"] = "ok" if backend == "docker" else f"{confined.mechanism}: {confined.detail}"
 
     try:
         with db_mgr._read() as conn:
@@ -117,7 +117,7 @@ async def health_ready() -> JSONResponse:
             checks["redis"] = str(e)
             is_ready = False
 
-    if sandbox_available:
+    if backend == "docker":
         try:
             import httpx
 
@@ -141,7 +141,8 @@ async def health_ready() -> JSONResponse:
             status=status,
             version=API_VERSION,
             app_version=APP_VERSION,
-            sandbox_available=sandbox_available,
+            sandbox_available=confined.enforced,
+            sandbox_mechanism=confined.mechanism,
             execution_backend=backend,
             model_provider=settings.API_PROVIDER,
             checks=checks,
@@ -268,12 +269,14 @@ async def server_config() -> ServerConfig:
     """Everything the client needs to render the right controls."""
     host = host_info()
     backend = runtime_backend.active_backend()
+    confined = await asyncio.to_thread(confinement, backend)
     return ServerConfig(
         app_name=settings.APP_NAME,
         version=API_VERSION,
         app_version=APP_VERSION,
         plot_format=settings.PLOT_FORMAT,
-        sandbox_available=backend == "docker",
+        sandbox_available=confined.enforced,
+        sandbox_mechanism=confined.mechanism,
         sandbox_enabled=settings.SANDBOX_ENABLED,
         execution_backend=cast(Any, backend),
         execution_backend_setting=settings.EXECUTION_BACKEND,

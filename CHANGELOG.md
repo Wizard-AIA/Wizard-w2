@@ -76,6 +76,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- `/health`, `/health/ready`, `/api/config` and `/api/sandbox/variables` reported `sandbox_available: false` and "development host subprocess" whenever Docker was not in use, including on a Linux host enforcing Landlock and seccomp. They now report what actually confines generated code, with a new `sandbox_mechanism` field (`docker`, `landlock+seccomp`, `sandbox-exec`, `unconfined`, `refused`, or the Windows mechanism). Windows is still `sandbox_available: false` because it does not restrict reads. Production readiness still requires Docker. The web UI labels follow the same field.
 - **Local embeddings were never used when remote embeddings were off.** A model on
   this machine is now used. Without any model, retrieval ranks by BM25 instead of
   hashed vectors. Saved feedback records its encoder, and a vector index changes

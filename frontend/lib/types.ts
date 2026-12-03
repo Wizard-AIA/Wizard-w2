@@ -851,6 +851,8 @@ export interface ServerConfig {
   app_version?: string
   plot_format: "png" | "html"
   sandbox_available: boolean
+  /** docker, landlock+seccomp, sandbox-exec, unconfined, refused, or the Windows mechanism. */
+  sandbox_mechanism?: string
   sandbox_enabled: boolean
   model_provider: string
   supported_formats: string[]

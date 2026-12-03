@@ -11,6 +11,7 @@ from src.api.schemas import JobResponse, SandboxSelfTestResponse, VariablesRespo
 from src.core.infra.queue import get_queue
 from src.core.security.code_guard import is_safe_identifier
 from src.core.security.sandbox import capability as sandbox_capability, selftest
+from src.core.security.sandbox.status import confinement
 from src.core.session import Session
 from src.core.tools import runtime as runtime_backend
 
@@ -26,7 +27,7 @@ async def list_variables(session: Session = Depends(get_session)) -> VariablesRe
     variables = await asyncio.to_thread(session.executor.inspect_variables)
     return VariablesResponse(
         variables=variables,
-        sandbox_available=runtime_backend.active_backend() == "docker",
+        sandbox_available=(await asyncio.to_thread(confinement, runtime_backend.active_backend())).enforced,
     )
 
 

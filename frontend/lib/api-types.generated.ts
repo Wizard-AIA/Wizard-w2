@@ -1995,6 +1995,11 @@ export interface components {
             /** Sandbox Available */
             sandbox_available: boolean;
             /**
+             * Sandbox Mechanism
+             * @default unconfined
+             */
+            sandbox_mechanism: string;
+            /**
              * Execution Backend
              * @default inprocess
              */
@@ -2022,6 +2027,11 @@ export interface components {
             app_version: string;
             /** Sandbox Available */
             sandbox_available: boolean;
+            /**
+             * Sandbox Mechanism
+             * @default unconfined
+             */
+            sandbox_mechanism: string;
             /**
              * Execution Backend
              * @default inprocess
@@ -2449,6 +2459,11 @@ export interface components {
             plot_format: "png" | "html";
             /** Sandbox Available */
             sandbox_available: boolean;
+            /**
+             * Sandbox Mechanism
+             * @default unconfined
+             */
+            sandbox_mechanism: string;
             /** Sandbox Enabled */
             sandbox_enabled: boolean;
             /** Model Provider */

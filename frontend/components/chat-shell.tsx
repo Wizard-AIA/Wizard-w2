@@ -8,6 +8,7 @@ import { ArtifactsPanel } from "@/components/chat/artifacts-panel"
 import { Composer } from "@/components/chat/composer"
 import { Message } from "@/components/chat/message"
 import { ModelPicker } from "@/components/chat/model-picker"
+import { sandboxStatus } from "@/lib/sandbox-status"
 import type { AnalysisMode, Artifact } from "@/lib/types"
 import { useSound } from "@/lib/use-sound"
 import { cn } from "@/lib/utils"
@@ -158,10 +159,10 @@ export function ChatShell() {
           {config && !config.sandbox_available && (
             <span
               className="flex items-center gap-1.5 rounded-lg bg-warning/12 px-2.5 py-1 text-[11.5px] font-medium text-warning"
-              title="Docker is unreachable, so generated code runs in a restricted in-process interpreter with weaker isolation."
+              title={sandboxStatus(config).title}
             >
               <ShieldAlert className="h-3 w-3" />
-              <span className="hidden sm:inline">No sandbox</span>
+              <span className="hidden sm:inline">{sandboxStatus(config).label}</span>
             </span>
           )}
 

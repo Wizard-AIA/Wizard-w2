@@ -43,7 +43,10 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
     app_version: str = APP_VERSION
+    #: True only when generated code is confined, by a container or the OS.
     sandbox_available: bool
+    #: What does the confining; see `core.security.sandbox.status`.
+    sandbox_mechanism: str = "unconfined"
     execution_backend: str = "inprocess"
     model_provider: str
 
@@ -52,7 +55,10 @@ class HealthDetailResponse(BaseModel):
     status: str = "ok"
     version: str
     app_version: str = APP_VERSION
+    #: True only when generated code is confined, by a container or the OS.
     sandbox_available: bool
+    #: What does the confining; see `core.security.sandbox.status`.
+    sandbox_mechanism: str = "unconfined"
     execution_backend: str = "inprocess"
     model_provider: str
     checks: dict[str, str]
@@ -65,7 +71,10 @@ class ServerConfig(BaseModel):
     version: str
     app_version: str = APP_VERSION
     plot_format: Literal["png", "html"]
+    #: True only when generated code is confined, by a container or the OS.
     sandbox_available: bool
+    #: What does the confining; see `core.security.sandbox.status`.
+    sandbox_mechanism: str = "unconfined"
     sandbox_enabled: bool
     model_provider: str
     supported_formats: list[str]
