@@ -110,3 +110,38 @@ def test_workflow_sse_sequence_replay_and_session_export() -> None:
         assert isinstance(json.dumps(bundle), str)
     finally:
         session_manager.drop(sess.id)
+
+
+def test_gate_denial_emits_terminal_workflow_completed_event() -> None:
+    client = TestClient(app)
+    sess = session_manager.create()
+    headers = {"X-Session-Id": sess.id}
+    try:
+        wf = client.post(
+            "/api/workflows",
+            headers=headers,
+            json={
+                "name": "Gate Deny Terminal Event Test",
+                "goal": "Verify terminal SSE event on deny",
+                "background": False,
+                "steps": [{"id": "g_deny", "name": "Gate", "action": "gate", "payload": {"subject": "deny_sse"}}],
+            },
+        ).json()
+        assert wf["status"] == "paused"
+
+        base_seq = session_bus.latest_seq(sess.id)
+        denied = client.post(
+            f"/api/workflows/{wf['id']}/nodes/g_deny/decide",
+            headers=headers,
+            json={"approved": False, "resume": False, "background": False},
+        )
+        assert denied.status_code == 200
+        assert denied.json()["status"] == "failed"
+
+        missed = session_bus.history_since(sess.id, after_seq=base_seq)
+        event_types = [evt.get("type") for evt in missed]
+        assert "workflow_gate_decided" in event_types
+        completed = [evt for evt in missed if evt.get("type") == "workflow_completed"]
+        assert completed and completed[-1]["status"] == "failed"
+    finally:
+        session_manager.drop(sess.id)

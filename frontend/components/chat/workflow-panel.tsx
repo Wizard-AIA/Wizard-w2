@@ -91,45 +91,88 @@ export function WorkflowPanel() {
     if (!activeRunId) return
     const controller = new AbortController()
     let cancelled = false
+    let terminated = false
+
+    const waitRetry = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (cancelled || controller.signal.aborted) {
+          resolve()
+          return
+        }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort)
+          resolve()
+        }, ms)
+        const onAbort = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        controller.signal.addEventListener("abort", onAbort, { once: true })
+      })
 
     const connect = async () => {
-      try {
-        const nextSeq = await api.streamWorkflowEvents(activeRunId, {
-          afterSeq: seqByRun.current[activeRunId] ?? 0,
-          signal: controller.signal,
-          onEvent: (evt) => {
-            if (typeof evt.seq === "number" && evt.seq > 0) {
-              seqByRun.current[activeRunId] = Math.max(seqByRun.current[activeRunId] ?? 0, evt.seq)
-            }
-            if (evt.type === "workflow_snapshot" && evt.run) {
-              const snap = evt.run
-              setRuns((prev) => {
-                const idx = prev.findIndex((item) => item.id === snap.id)
-                if (idx === -1) return [snap, ...prev]
-                const updated = [...prev]
-                updated[idx] = snap
-                return updated
-              })
-              return
-            }
-            if (
-              evt.type === "workflow_node_started" ||
-              evt.type === "workflow_node_completed" ||
-              evt.type === "workflow_node_failed" ||
-              evt.type === "workflow_paused" ||
-              evt.type === "workflow_completed" ||
-              evt.type === "workflow_cancelled" ||
-              evt.type === "workflow_gate_decided"
-            ) {
-              void refresh()
-            }
-          },
-        })
-        seqByRun.current[activeRunId] = nextSeq
-      } catch {
-        if (!cancelled && !controller.signal.aborted) {
-          void refresh()
+      let attempt = 0
+      while (!cancelled && !controller.signal.aborted && !terminated) {
+        try {
+          const nextSeq = await api.streamWorkflowEvents(activeRunId, {
+            afterSeq: seqByRun.current[activeRunId] ?? 0,
+            signal: controller.signal,
+            onEvent: (evt) => {
+              if (typeof evt.seq === "number" && evt.seq > 0) {
+                seqByRun.current[activeRunId] = Math.max(seqByRun.current[activeRunId] ?? 0, evt.seq)
+              }
+              if (evt.type === "workflow_snapshot" && evt.run) {
+                const snap = evt.run
+                if (snap.status === "completed" || snap.status === "failed" || snap.status === "cancelled") {
+                  terminated = true
+                }
+                setRuns((prev) => {
+                  const idx = prev.findIndex((item) => item.id === snap.id)
+                  if (idx === -1) return [snap, ...prev]
+                  const updated = [...prev]
+                  updated[idx] = snap
+                  return updated
+                })
+                return
+              }
+              if (evt.type === "workflow_completed" || evt.type === "workflow_cancelled") {
+                terminated = true
+              }
+              if (
+                evt.type === "workflow_node_started" ||
+                evt.type === "workflow_node_completed" ||
+                evt.type === "workflow_node_failed" ||
+                evt.type === "workflow_paused" ||
+                evt.type === "workflow_completed" ||
+                evt.type === "workflow_cancelled" ||
+                evt.type === "workflow_gate_decided"
+              ) {
+                void refresh()
+              }
+            },
+          })
+          seqByRun.current[activeRunId] = nextSeq
+          attempt = 0
+        } catch {
+          attempt += 1
         }
+        if (cancelled || controller.signal.aborted || terminated) {
+          break
+        }
+        try {
+          const wfRes = await api.listWorkflows()
+          if (cancelled || controller.signal.aborted) break
+          const updatedRuns = wfRes.runs || []
+          setRuns(updatedRuns)
+          const current = updatedRuns.find((item) => item.id === activeRunId)
+          if (!current || (current.status !== "running" && current.status !== "pending")) {
+            terminated = true
+            break
+          }
+        } catch {
+          // Transient refresh failure; retry stream with bounded backoff.
+        }
+        await waitRetry(Math.min(5000, 1000 * Math.max(1, attempt)))
       }
     }
 
@@ -362,8 +405,8 @@ export function WorkflowPanel() {
                             <span className="font-mono text-[10px] uppercase text-muted-foreground">{node.action}</span>
                           </div>
                           {gate && (
-                            <div className="ml-5 space-y-1.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
-                              <div className="flex items-start gap-1.5 text-amber-700 dark:text-amber-300">
+                            <div className="ml-5 space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 p-2 text-[11px]">
+                              <div className="flex items-start gap-1.5 text-warning">
                                 <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                                 <div className="min-w-0">
                                   <p className="font-medium">
@@ -382,7 +425,7 @@ export function WorkflowPanel() {
                                   type="button"
                                   disabled={deciding}
                                   onClick={() => void decideGate(run.id, node.id, true)}
-                                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[10.5px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded bg-success px-2 py-1 text-[10.5px] font-medium text-primary-foreground hover:bg-success/90 disabled:opacity-50"
                                 >
                                   <Check className="h-3 w-3" />
                                   Approve & Resume

@@ -252,3 +252,58 @@ func TestSessionsCommands(t *testing.T) {
 		t.Fatalf("sessions export failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
 }
+
+func TestRunExecuteStreamJSONErrorExitsNonZero(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": "sess-stream-err"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/chat/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"type\":\"error\",\"content\":\"No dataset is loaded for this session.\",\"code\":\"no_dataset\"}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"result\",\"status\":\"failed\"}\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	code := RunExecute(env, []string{"--url", srv.URL, "--goal", "Analyze", "--output-format", "stream-json"})
+	if code != exitcode.Failure {
+		t.Fatalf("expected exitcode.Failure on stream error frame, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+}
+
+func TestWorkflowGateNoResumePreservesFalse(t *testing.T) {
+	var rawBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/workflows/wf-1/nodes/gate_1/decide" {
+			var decoded map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&decoded)
+			rawBody, _ = json.Marshal(decoded)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "wf-1", "status": "paused"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var out, errBuf bytes.Buffer
+	env := &Env{Out: &out, Err: &errBuf}
+	code := RunWorkflow(env, []string{"--url", srv.URL, "--session", "s-1", "--run-id", "wf-1", "--node-id", "gate_1", "--approve", "--no-resume", "gate"})
+	if code != exitcode.OK {
+		t.Fatalf("workflow gate --no-resume failed: code=%d err=%s", code, errBuf.String())
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(rawBody, &sent); err != nil {
+		t.Fatalf("decode captured payload: %v", err)
+	}
+	resumeVal, hasResume := sent["resume"]
+	if !hasResume || resumeVal != false {
+		t.Fatalf("expected explicit resume=false in JSON payload, got %s", string(rawBody))
+	}
+}

@@ -30,7 +30,7 @@ type SessionResponse struct {
 	Models           map[string]any   `json:"models,omitempty"`
 	Permissions      map[string]any   `json:"permissions,omitempty"`
 	SandboxDetail    string           `json:"sandbox_detail,omitempty"`
-	Sandboxed        bool             `json:"sandboxed,omitempty"`
+	Sandboxed        *bool            `json:"sandboxed,omitempty"`
 	SessionID        string           `json:"session_id"`
 	Usage            map[string]any   `json:"usage,omitempty"`
 }
@@ -110,10 +110,10 @@ type WorkflowStepSpec struct {
 }
 
 type WorkflowCreateRequest struct {
-	Background      bool               `json:"background,omitempty"`
+	Background      *bool              `json:"background,omitempty"`
 	Goal            string             `json:"goal"`
 	Name            string             `json:"name,omitempty"`
-	RequireApproval bool               `json:"require_approval,omitempty"`
+	RequireApproval *bool              `json:"require_approval,omitempty"`
 	Steps           []WorkflowStepSpec `json:"steps,omitempty"`
 }
 
@@ -135,9 +135,9 @@ type WorkflowListResponse struct {
 }
 
 type WorkflowGateDecisionRequest struct {
-	Approved   bool `json:"approved"`
-	Background bool `json:"background,omitempty"`
-	Resume     bool `json:"resume,omitempty"`
+	Approved   bool  `json:"approved"`
+	Background *bool `json:"background,omitempty"`
+	Resume     *bool `json:"resume,omitempty"`
 }
 
 type SessionExportResponse struct {

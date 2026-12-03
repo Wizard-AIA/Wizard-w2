@@ -82,12 +82,14 @@ func RunWorkflow(env *Env, args []string) int {
 			return exitcode.Usage
 		}
 		approved := action == "approve" || *approveFlag
+		resume := !*noResume
+		background := true
 		method = http.MethodPost
 		path = fmt.Sprintf("/api/workflows/%s/nodes/%s/decide", *runID, *nodeID)
 		reqObj = dto.WorkflowGateDecisionRequest{
 			Approved:   approved,
-			Resume:     !*noResume,
-			Background: true,
+			Resume:     &resume,
+			Background: &background,
 		}
 	default:
 		fmt.Fprintf(env.Err, "unknown workflow subcommand %q\n", action)

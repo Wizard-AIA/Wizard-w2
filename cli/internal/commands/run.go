@@ -148,6 +148,7 @@ func RunExecute(env *Env, args []string) int {
 				return exitcode.Failure
 			}
 			streamClient := &http.Client{Timeout: 0}
+			var streamErrEvt map[string]any
 			err = streamSSE(
 				streamClient,
 				http.MethodPost,
@@ -159,14 +160,26 @@ func RunExecute(env *Env, args []string) int {
 				func(evt map[string]any) {
 					_ = emitNDJSON(env.Out, evt)
 					typ, _ := evt["type"].(string)
-					if typ == "final" || typ == "error" || result == nil {
+					if typ == "error" {
+						streamErrEvt = evt
 						result = evt
+					} else if typ == "final" || typ == "result" || result == nil {
+						if streamErrEvt == nil {
+							result = evt
+						} else if st, _ := evt["status"].(string); strings.EqualFold(st, "failed") || strings.EqualFold(st, "error") {
+							result = evt
+						}
 					}
 				},
 			)
 			if err != nil {
 				fmt.Fprintf(env.Err, "Streaming execution failed: %v\n", err)
 				return exitcode.Failure
+			}
+			if streamErrEvt != nil {
+				if failed, _ := executionFailure(result); !failed {
+					result = streamErrEvt
+				}
 			}
 		}
 		if loadedSchema != nil {
@@ -348,17 +361,29 @@ func matchesJSONType(val any, expected string) bool {
 }
 
 func executionFailure(result map[string]any) (bool, string) {
-	status, _ := result["status"].(string)
+	if result == nil {
+		return false, ""
+	}
 	errVal, _ := result["error"].(string)
 	if errVal != "" {
 		return true, errVal
 	}
+	status, _ := result["status"].(string)
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "error", "failed", "cancelled":
 		return true, fmt.Sprintf("status=%s", status)
-	default:
-		return false, ""
 	}
+	typ, _ := result["type"].(string)
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "error", "workflow_failed", "workflow_cancelled":
+		for _, key := range []string{"content", "message", "code"} {
+			if msg, _ := result[key].(string); strings.TrimSpace(msg) != "" {
+				return true, msg
+			}
+		}
+		return true, fmt.Sprintf("type=%s", typ)
+	}
+	return false, ""
 }
 
 func defaultBackendURL() string {

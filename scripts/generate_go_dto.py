@@ -75,7 +75,7 @@ def _go_type(prop: dict[str, Any], schemas: dict[str, Any], required: bool) -> s
         return "map[string]any"
     else:
         return "any"
-    if not required and nullable and not base.startswith(("[]", "map[", "*")):
+    if not required and (nullable or ptype == "boolean") and not base.startswith(("[]", "map[", "*")):
         return f"*{base}"
     return base
 

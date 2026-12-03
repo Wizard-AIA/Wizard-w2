@@ -198,6 +198,10 @@ async def decide_workflow_gate(
             session.id,
             {"type": "workflow_gate_decided", "run_id": run.id, "node_id": node_id, "approved": False},
         )
+        session_bus.publish(
+            session.id,
+            {"type": "workflow_completed", "run_id": run.id, "status": run.status.value, "error": run.error},
+        )
         return WorkflowRunResponse(**run.to_dict())
 
     session.permissions.grant(category, subject)
@@ -262,7 +266,7 @@ async def stream_workflow_events(
                 if m_seq <= latest and _matches_run(missed):
                     seen_seq = max(seen_seq, m_seq)
                     yield _sse_frame(missed)
-                    if missed.get("type") in {"workflow_completed", "workflow_cancelled"}:
+                    if missed.get("type") in {"workflow_completed", "workflow_cancelled", "workflow_failed"}:
                         return
 
         async for event in session_bus.subscribe(session.id):
@@ -273,7 +277,7 @@ async def stream_workflow_events(
                 if e_seq:
                     seen_seq = e_seq
                 yield _sse_frame(event)
-                if event.get("type") in {"workflow_completed", "workflow_cancelled"}:
+                if event.get("type") in {"workflow_completed", "workflow_cancelled", "workflow_failed"}:
                     break
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
