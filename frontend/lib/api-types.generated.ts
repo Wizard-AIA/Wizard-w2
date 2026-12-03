@@ -1992,7 +1992,7 @@ export interface components {
             version: string;
             /**
              * App Version
-             * @default 1.0.15
+             * @default 1.0.16
              */
             app_version: string;
             /** Sandbox Available */
@@ -2025,7 +2025,7 @@ export interface components {
             version: string;
             /**
              * App Version
-             * @default 1.0.15
+             * @default 1.0.16
              */
             app_version: string;
             /** Sandbox Available */
@@ -2452,7 +2452,7 @@ export interface components {
             version: string;
             /**
              * App Version
-             * @default 1.0.15
+             * @default 1.0.16
              */
             app_version: string;
             /**

@@ -6,314 +6,146 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ## [Unreleased]
 
-### Added
-- **A held-out benchmark** (`benchmarks/heldout/`): a seeded repair-workshop
-  dataset with its own ground truth and grader, in a domain no prompt was tuned on.
-- **`wizard init` asks which install you want.** It reads RAM and GPU, suggests
-  `cloud` or `local/full`, and offers the PostgreSQL driver (`psycopg`, LGPL).
-  `--profile` and `--database-driver` set them from scripts; `update` keeps the
-  choice. DuckDB and sqlite-vec are now in every install.
-- `wizard mcp` and `wizard skills` can use `WIZARD_PYTHON` or a checkout's `.venv`.
-- **Durable Workflow DAG Engine (`core/workflows/engine.py`) and `/api/workflows`**:
-  `ExecutionDAG` (`core/agent/dag.py`) now supports serializable `EdgePredicate`
-  transitions, per-node retries/timeouts, mid-run `apply_patch` adaptation,
-  `ConsentBroker` gate pauses, SQLite persistence (`workflow_runs`,
-  `workflow_nodes`), and live SSE event streaming over `SessionEventBus`.
-- **Hierarchical Sub-Agent Swarm & Shared Mailbox (`core/agent/swarm.py`)**:
-  Typed specialist roles (`profiler`, `sql_analyst`, `modeler`, `visualizer`,
-  `critic`, `researcher`), inheritable `SubagentBudget` depth/child limits,
-  RAM-aware concurrency throttling for non-co-resident local models, and
-  conflict-serialized `ConsentBroker` approval locks.
-- **Federated Read-Only SQL & Hybrid RAG**: `core/tools/sql_tool.py` adds
-  AST-validated read-only `SELECT`/`WITH`/`EXPLAIN` queries over session tables
-  (DuckDB with SQLite fallback) and saved connectors; `ContextRetriever` now
-  fuses dense and lexical scores via Reciprocal Rank Fusion and optional
-  cross-encoder reranking.
-- **Headless CLI & UI Workflow Controls**: Added `wizard run` and
-  `wizard workflow` CLI commands, non-blocking supervisor restart backoff with
-  healthy-uptime reset (`cli/internal/daemon/supervisor.go`), and a live
-  Workflows & Swarm panel in the frontend artifacts drawer.
+## [v1.0.16] - 2026-12-03
+
+### Upgrading
+- **Reload any open browser tab** after the update.
+- **Switching data mode no longer moves your models.** Roles the new mode forbids are
+  named on screen and refused until you pick a model.
+- **Code is refused when its sandbox cannot start**, or when Docker is chosen and
+  unreachable. It used to run somewhere weaker. The message says why.
+- **`docker compose` users:** rebuild both images, and remove the old sandbox image
+  (`docker image rm wizard-sandbox:standard`, or your tier) so it is rebuilt.
+- **The first search re-indexes** documents embedded with another or unrecorded model.
+- `SEMANTIC_CACHE_THRESHOLD` is gone and ignored if still set.
 
 ### Security
+- **macOS: generated code was running with no OS sandbox.** The `sandbox-exec` profile
+  lacked one rule, so the interpreter aborted under it, the probe reported the sandbox
+  unsupported, and code ran unconfined, including under `HOST_SANDBOX=require`, while
+  `/api/sandbox/selftest` returned `ok: true`. The profile now works and is tighter: no
+  outbound connections (loopback included), no shared `/tmp`, no keychain or other system
+  services, no file metadata across the machine, and no read access to Wizard's own source
+  and `.env` (the last also on Linux). `require` refuses to run code when files or network
+  cannot be contained, and the self-test fails on any escape.
+- **Code never falls back to running inside Wizard itself.** A host sandbox that failed
+  to start, or a Docker daemon that was down or never answered, could run model code in
+  the API process, which holds the keys. It is now refused with the reason.
+- **"Summaries only" now covers execution output and errors.** Cloud-bound prompts under
+  `schema_only` carried printed rows, identifiers and error messages quoting values,
+  previous code, workflow SQL rows, working memory, stored examples and column labels.
+  They now carry computed summaries and error types, and cloud reviewers run on the
+  filtered output. Best effort, not anonymisation (see `docs/security.md`). Attached
+  documents are not covered, and the upload says so.
+- **Next.js 16.3.8 to 16.4.3** (remote code execution, GHSA-2464-fhr4-w9xw and
+  GHSA-673q-mjm6-r5xr, and a denial of service). A CLI install listens on 127.0.0.1 and
+  was not reachable from the network; a `docker compose` install was.
+- **`docker compose` publishes its ports on 127.0.0.1** instead of every interface. Set
+  `WIZARD_BIND_ADDRESS=0.0.0.0` to serve other machines; Redis stays on loopback.
+- **Vulnerable dependencies upgraded:** pillow, pypdf, urllib3, certifi, langgraph,
+  langgraph-sdk, pyarrow, lightgbm, geopandas, `cross-spawn`, `minimatch`, `source-map-js`,
+  `undici`, `brace-expansion` and `js-yaml`, in the app, the local analysis toolkit and the
+  Docker sandbox image.
+- **Workflow approvals apply to one run only.** Under `auto-approve` a step marked
+  `require_approval` ran without asking, an approval (a web search included) carried into
+  later runs, and profiling could start before approval.
+- The code guard closes more routes (`pathlib`, `posix`, `nt`, aliased `eval` and
+  `__import__`, unpacked reflection arguments, writes through a symlink leading outside),
+  and runtime helper files are written without following links.
+- Saved connections refuse credentials in their options and never return them, show only
+  the end of an S3 access key ID, and object-store errors no longer echo the endpoint.
+- Settings errors no longer print API keys, and the test suite no longer reads your `.env`.
+- Under `local-only`, telemetry is not exported to a remote endpoint.
+- With `API_KEY` set, the read, preview, workspace, streaming and workflow routes require it
+  too, and the browser chat can now authenticate (a subprotocol token, never in the URL).
+  Child runtimes no longer inherit the backend's secrets.
 
-- **A code sandbox that failed to start ran the model's code inside Wizard
-  itself**, with no boundary, unless `HOST_SANDBOX=require`. It is now refused
-  with the reason, whatever that setting.
-- The WebSocket chat can now authenticate when `API_KEY` is set: the browser sends
-  the key as a subprotocol token, never in the URL.
-- A cloud planner was sent the previous turn's code unfiltered under `schema_only`.
-- The code guard now refuses `posix` and `nt`, and writes through a symlink that
-  leads outside the allowed folders. Runtime helper files and the macOS sandbox
-  profile are written without following links.
-- Saved connections refuse credentials placed in their options and never return
-  them; object-store errors no longer echo the endpoint URL.
-- Under local-only, telemetry is no longer exported to a remote endpoint.
-- Settings no longer print API keys in errors, and the test suite no longer reads
-  your `.env` (blank test values did not override it).
-- A workflow now waits for approval before profiling, and duplicate step IDs are
-  rejected.
+### Added
+- **Durable workflows** (`/api/workflows`): multi-step runs with approval gates, retries,
+  persistence and live events, plus a Workflows & Swarm panel in the web UI.
+- **Sub-agents** with budgets and a shared mailbox.
+- **Read-only SQL** over session tables and saved connections, and hybrid retrieval.
+- **Headless commands:** `wizard run`, `run-follow`, `workflow`, `sessions` and `mcp`.
+- **`wizard init` asks which install you want** (`cloud`, or `local`/`full`) from your RAM
+  and GPU, and offers the PostgreSQL driver. `--profile` and `--database-driver` set them
+  from scripts; `update` keeps the choice.
+- **`WORKER_PROVIDER` and `VISION_PROVIDER`** run those roles on another provider, and
+  redaction follows them there.
+- A held-out benchmark in `benchmarks/heldout/`.
 
-- Code from a failed or earlier step is now filtered before a cloud worker sees
-  it; the values come back when its answer is run.
-- Under `schema_only`, values could still reach a cloud model through workflow
-  SQL rows handed to a subagent, replies about a dataset since removed, working
-  memory, generated code shown to reviewers, stored examples and MultiIndex
-  column labels. All are filtered now.
-- The macOS sandbox no longer lets generated code read file metadata anywhere on
-  the machine, or anything in `/etc` beyond the timezone file. In `require` mode
-  the self-test now needs proof that an outbound connection was blocked, and its
-  outside-write marker has a unique name so it cannot clobber a file in your home.
-- Approving a web search in one workflow run also authorized the same query in later runs of that session. The approval now applies to that turn only.
-- A workflow SQL step returned preview rows to the model under `schema_only` when no provider was assigned to the manager role and the default provider was a cloud one.
-- **Schema-only now covers execution output.** Cloud-bound prompts under `schema_only` carried printed rows, identifiers and error messages quoting values. They now carry computed summaries and error types: rows, column dumps and identifier, contact, name and free-text values are withheld. Cloud reviewers, previously skipped under this policy, now run on the filtered output. This is best effort, not anonymisation (see `docs/security.md`).
-- Updated `cross-spawn` (7.1.2), `minimatch` (11.0.10, through `typescript-eslint` 8.74.0) and `langgraph` (1.2.25) to close four Dependabot alerts. The two npm packages are build-time lint tools only.
-- **Workflow approval gates now wait for a decision.** Under the `auto-approve`
-  profile a step created with `require_approval` ran without asking, as did a
-  plan paused for review once the run was resumed. Approving one run also
-  approved the same step in every later run of that session. Each approval now
-  applies to one run only.
-- **macOS: generated code was running with no OS sandbox.** The `sandbox-exec`
-  profile lacked one rule, so the interpreter aborted under it, the probe
-  reported the sandbox unsupported, and code ran unconfined, including under
-  `HOST_SANDBOX=require`, while `/api/sandbox/selftest` returned `ok: true`.
-  The profile now works, and was tightened: no outbound connections (loopback
-  included, so code cannot call Wizard's API or a local model server), no shared
-  `/tmp`, no keychain or other system services, no read access to Wizard's own
-  source and `.env` (the last also applies to Linux). `require` now refuses to run code when files or
-  network cannot be contained, and the self-test fails on any escape.
-- **Next.js 16.3.8 to 16.4.3.** 16.0.0 to 16.4.0 carry an unauthenticated remote
-  code execution (GHSA-2464-fhr4-w9xw, GHSA-673q-mjm6-r5xr) and an App Router
-  denial of service. `wizard start` serves the frontend on 127.0.0.1 and the app
-  defines no server actions, so a CLI install was not reachable from the network;
-  a `docker compose` install was (see below). `source-map-js`, `undici`,
-  `brace-expansion` and `js-yaml` move to patched versions too; `pnpm audit`
-  reports nothing, shipped or build-time.
-- **Python dependencies with known vulnerabilities upgraded:** pillow 12.3.0 to
-  13.0.0 (37 advisories), pypdf 6.19.0 to 6.21.2 (11), urllib3 2.7.0 to 2.8.0,
-  certifi, and langgraph-sdk; in the CI tool locks, gitpython, aiohttp,
-  multidict and filelock. `pip-audit --strict` is clean on all three lockfiles,
-  and the audit job now scans the two tool locks as well as the runtime one.
-- **The analysis toolkit generated code runs with is patched too.** The local
-  runtime (`requirements-local.txt`) pinned pillow 12.3.0, and the Docker
-  sandbox image pinned pillow 10.4.0 (66 advisories), pyarrow 17.0.0,
-  lightgbm 4.5.0 and geopandas 1.0.1. They move to pillow 13.0.0, pyarrow
-  23.0.1, lightgbm 4.6.0 and geopandas 1.1.2. Dependabot does not read pins
-  inside a Dockerfile, so nothing had flagged them. The backend builds the
-  sandbox image only when its tag is missing, so an existing image keeps the
-  old libraries: remove it (`docker image rm wizard-sandbox:standard`, or your
-  tier) and the next Docker session rebuilds it.
-- **`docker compose` publishes its ports on 127.0.0.1.** It used to bind 3000,
-  8000, 80 and Redis's 6379 on every interface, which put a backend that mounts
-  the Docker socket on the local network. Set `WIZARD_BIND_ADDRESS=0.0.0.0` to
-  serve other machines; Redis stays on loopback regardless.
+### Changed
+- **Wizard never switches models, providers or backends on its own.** No light-turn
+  downshift (only a `FAST_MODEL_NAME` you set), no swap on a busy local server, no move on a
+  data-mode change, and role pins bind only to their provider. Every failed model call names
+  the model and the reason and asks you to pick. A pick is saved at once, and changing
+  models during a running question is refused.
+- An answer is reused only for the same question on the same data and settings, and only
+  when rerunning its code gives the same output.
+- Uploads are cleaned by rule and no longer wait on a model; LLM cleaning is opt-in
+  ("Also clean with AI").
+- Dependabot auto-merges patch and minor updates only.
 
 ### Fixed
 
-- **The first question after a start froze the whole server** for about ten
-  seconds with a remote embedding model: installed skills were embedded one passage
-  per request on the event loop, and every turn embedded on it as well, to look
-  up earlier work and to save the new one. All of it now runs off the loop, with
-  one request per skill.
-- A failed `str.replace` with a missing replacement now tells the model how to fix
-  it when "Summaries only" hides the error text.
-- Local-only now refuses an Ollama on another machine when you pick it, and names it
-  in the error instead of moving the session to an empty LM Studio.
+**Answers**
+- A failed analysis could read as a successful one, or invent figures; it now says it could
+  not complete and shows the error. A turn whose last code step failed warns.
+- A failed chat call no longer answers with a canned greeting.
+- The model is told every loaded table's columns, how `tables` is keyed, which columns hold
+  formatted numbers and which tables repeat rows, so multi-table totals are right.
+- Small attached documents, such as a glossary, always reach the planner and the coder.
+- Questions comparing or sharing by part of a column name are analysed, not chatted about.
+- Under `schema_only` you see your own values in answers instead of `<redacted>`, labels
+  from small lookup tables stay, and failed code gives the model enough to correct itself.
+- Mixed date formats, pandas 3 argument changes and missing libraries no longer cause
+  repeated failures. A blocked import is rewritten instead of ending the analysis.
+- Figures written as percentages or rounded are not flagged as invented.
+- Small local models (4B or less) finish instead of running out of budget, and `qwen3:4b`
+  no longer prints its reasoning as the answer.
 
-- With several tables loaded, the model is now told every table's columns, so it can join the right one. It is no longer also told to re-read some of the files with `read_csv`.
-- Switching data mode never moves a role to another provider or model. Roles the
-  new mode forbids are named on screen, their calls are refused until you pick a
-  model, and a switch to local-only with no local provider at all is refused. The
-  model list shows what each role will really use.
-- A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
-- A busy local model server (503) no longer makes Wizard switch to, and load, a second local model.
-- Wizard never switches chat models on its own. Every failed model call, including
-  timeouts, the chart description, the statistical caveat and AI cleaning, now names
-  the model and the reason and asks you to pick another. Global role pins only bind
-  to their configured provider.
-- A model pick is saved as soon as it is made, so it survives a restart, and changing
-  models while a question is running is refused instead of mixing two providers.
-- The model picker says why the server refused a choice, and upload warnings (including
-  skipped AI cleaning) are shown instead of discarded.
-- The first code run of every chat was about ten seconds slower under the sandbox:
-  each runtime rebuilt matplotlib's font list. It now starts with the backend's copy.
-- Gemini embeddings ignored `GEMINI_BASE_URL` and always went to Google's host.
-- When the embedding model fails, search still falls back, and now says which model
-  failed, why, and what is standing in: on document upload, during a question that
-  searches documents, and on the Settings page.
-- Attaching a document under "Summaries only" now says its text is still sent to
-  the cloud provider. The setting covers datasets, not documents.
-- The web UI shows errors that were swallowed (data mode, permissions, model list,
-  session refresh), keeps your draft and the approval prompt when the connection
-  drops, and can assign the vision model.
-- A failed web search says so instead of looking like a search with no results.
-- Checking a table in an answer no longer rebuilds every row of the data; on a
-  60,000 row table that took half a second per answer.
-- The answer cache treats a changed provider endpoint as a different setup.
-- A session now remembers each dataset's policy, the permission profile and rulings
-  and the data mode across a restart; busy sessions are not evicted; a model change
-  waits for the running turn; the newest 200 memories are kept, not the oldest.
-- Documents indexed with a different or unrecorded embedding model are re-embedded
-  before ranking. An embedding reply with unusable values falls back instead of
-  failing, and an installed local model that will not load is reported.
-- Replaying a dead-letter entry finds it however old it is, and connection lists
-  show only the end of an S3 access key ID.
-- Docker runtimes restart after their daemon dies, a timeout cannot interrupt the
-  next run, and very large printed output is capped while it streams.
-- Replaying a dead-letter job runs it again; deleting one that does not exist is 404.
-- Malformed CSV rows are counted in a warning instead of dropped silently, and an
-  object-store import cut short by the size limit says it is partial.
-- A pinned `SYSTEM_PROFILE` now sets the context window, and `gemini-2.5-pro` is
-  no longer hidden from the model list.
-- `docker compose` no longer overrides the provider settings in `backend/.env`, and
-  the frontend image takes the API address at build time.
-- `wizard init --base-url` applies to the configured provider, `wizard stop` also
-  ends orphaned children it can verify, and `wizard update` restarts on your ports.
-- Choosing `EXECUTION_BACKEND=docker` no longer runs code on the host when Docker is
-  down: the code is refused with the reason. Light turns no longer move to a smaller
-  model on their own; only a `FAST_MODEL_NAME` you set does that.
-- Pandas 3 `.describe()` (`numeric_only`) and `to_html()` positional-argument mistakes are surfaced clearly under schema-only redaction, verification prompts receive redacted code and reference documents, and confidence refinement respects the turn deadline.
-- Exact-repeat caching and Phase 14 verification keys now cover all loaded tables, active table key, and sorted reference document state; empty or interrupted answer synthesis marks `answer_degraded` cleanly and keeps terminal responses authoritative in the UI.
-- Workflow gate approvals share the run-scoped grant key for pre-upgrade paused nodes, and unready Docker sandboxes clean up, bound ping deadlines strictly, and block execution when `HOST_SANDBOX=require`.
-- When a cloud model is overloaded (503/504), the message now says which other model to pick.
-- An answer with unfilled values, or raw output shown because the model was unreachable, is no longer saved and replayed as the answer to a repeat question.
-- The planner is now told about every loaded table, not only the active one, so it can plan against the right file.
-- Under schema-only, a wrong function call (unknown, repeated or missing argument) is now named to the model, so it can correct its code instead of retrying blind.
-- Under schema-only, a failed run told the cloud model only the error type and
-  a line number inside pandas, so it retried blind. It now gets the line in its
-  own code and, for common failures, a fixed hint; library message text still
-  stays local. Wizard's own refusals (a blocked import, a syntax error, a time
-  limit) now reach the model, which had kept repeating them.
-- A turn whose last code step failed could finish with no warning.
-- `wizard init --database-driver postgres` installed psycopg without
-  SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
-- With the Docker backend, the first run of every session was reset: readiness
-  only checked the port, which Docker opens before the daemon is listening.
-- A date column mixing plain dates and `...Z` UTC stamps stayed text, and code
-  parsing it failed with "Mixed timezones". The `Z` form is now read at load,
-  and the date advice given to models handles mixed zones.
-- `qwen3:4b` printed its whole chain of thought as the answer: its template
-  ignores "do not think". Models like that now keep the thought separate and get
-  room for it.
-- Browsing a PostgreSQL connection listed `information_schema` tables ahead of
-  the user's own; server catalogues are no longer listed.
-- `/api/workflows/sql` answered a missing driver or a failed query on a
-  connection with a bare 500; it now says what is wrong (501 or 400).
-- The sidebar's "Data" link was a 404: an unrelated commit had removed the
-  page, and `.gitignore`'s `data/` pattern hid the folder (v1.0.13 to v1.0.15
-  too).
-- The code prompt said `tables` is keyed by filename (`tables['orders.csv']`)
-  when it is keyed `orders`, so multi-table code failed with `KeyError`.
-- The formatted-number warning now says not to guard the cleanup with
-  `dtype == object`, which is False for text columns on pandas 3.
-- Greetings and schema questions ignored `MODEL_NAME` and went to the smallest
-  installed model. A pinned name is now used unless `FAST_MODEL_NAME` is set.
-- A Parquet, Excel, JSON or TSV upload was saved in the sandbox as CSV text
-  under its own name, so code that opened it by name failed. Each is now written
-  in its own format.
-- Under schema-only, an answer could show internal tokens such as `<value_7>` for
-  figures the code never printed. They now read `n/a`, with a warning.
-- A per-minute Gemini free-tier limit was reported as "0 free-tier quota". Only a
-  limit of zero says that now.
-- Revenue stored as text like `$4,378.22` could be silently counted as zero. The
-  model is now told which columns, in every loaded table, hold formatted numbers.
-- Running the test suite rewrote `backend/.env`, leaving the host sandbox and the
-  schema-only default switched off. If you have run it from a checkout, check
-  `EXECUTION_BACKEND`, `DATA_SCHEMA_ONLY` and `DATA_MODE` there.
-- Saving a setting with no `.env` present created `backend/backend/.env`, which
-  was not read when Wizard started from the repository root.
-- A percentage written from a printed fraction (`0.85` as 85%) was flagged as a
-  figure that appears in no output.
-- The planner and coder are now told when a loaded table repeats whole rows, so
-  totals are not inflated by duplicates carried through a join.
-- Code that verification rejected is no longer cached, so a repeat cannot serve
-  its answer without the warning.
-- Under `schema_only` an answer said `<redacted>` where you should see your own
-  value. The model now gets a numbered placeholder that is filled in on your
-  machine.
-- A summary grouped by a small lookup table (workshops, branches) had its rows
-  withheld from the model, leaving holes in the answer.
-- A chat reply whose model call failed (data-mode violation, bad key, quota, unreachable provider) answered with a canned greeting and reported success. It now fails with the reason, and a hosted provider's error is no longer followed by advice to install a model.
-- Comparisons naming only the end of a compound column ("contract value" for `annual_contract_value`, "segments" for `customer_segment`) were treated as small talk.
-- The code prompt recommended duckdb, scikit-learn and statsmodels even on an install without them, so generated code failed on import. The advice is now conditional on what is installed, and mixed-format date columns have explicit parsing guidance.
-- AI cleaning on upload could only be requested through the API. The web UI has an "Also clean with AI" switch, off by default.
-- **An uploaded glossary was ignored unless the model thought to look it up.** Reference documents small enough to include whole now reach the planner and the code writer, inside the same untrusted-content boundary. With several tables loaded, the prompt lists them and their shared key columns, and the code writer is told to state the date range it used, treat an unfinished period as incomplete, and caveat the largest of many gaps.
-- **A failed analysis could still read as a successful one.** When no generated code ran, the model was still asked to write the answer, and a small local model reported invented figures and said the code had executed. Such a turn now says it could not complete, shows the last error, and makes no model call.
-- **The answer cache reused code for questions that were only similar.** "Total revenue 2025" could return the code written for 2026, and "top 5" the code for "bottom 5". Code is now reused only for the same question (case included) on the same data, models, providers, mode, data mode, redaction policy, reference documents and preceding questions. `SEMANTIC_CACHE_THRESHOLD` is removed and ignored if still set.
-- `/health`, `/health/ready`, `/api/config` and `/api/sandbox/variables` reported `sandbox_available: false` and "development host subprocess" whenever Docker was not in use, including on a Linux host enforcing Landlock and seccomp. They now report what actually confines generated code, with a new `sandbox_mechanism` field (`docker`, `landlock+seccomp`, `sandbox-exec`, `unconfined`, `refused`, or the Windows mechanism). Windows is still `sandbox_available: false` because it does not restrict reads. Production readiness still requires Docker. The web UI labels follow the same field.
-- **Local embeddings were never used when remote embeddings were off.** A model on
-  this machine is now used. Without any model, retrieval ranks by BM25 instead of
-  hashed vectors. Saved feedback records its encoder, and a vector index changes
-  width with the encoder.
-- **"What share of Enterprise accounts signed up in September?" got a chat reply.**
-  Routing now recognises columns by their words (`account_id` as "accounts",
-  `signup_date` as "signed up"), treats share, proportion and fraction as
-  calculations, and reads a month as a filter.
-- **Uploads no longer wait on a model.** Cleaning is by rule: currency, number and
-  date text is converted only when every value parses; ambiguous `01/02/2026`
-  dates and identifier-like digits are left alone. A column with one bad amount
-  is no longer silently blanked. LLM cleaning needs `?clean=true`.
-- **A banned import no longer ends the analysis.** When the safety guard rejects
-  generated code, the model is told why and rewrites it, within the usual retry
-  limit; the rejected program never runs. A turn that produced no successful
-  result now reports `failed` instead of `completed`.
-- **Code runtime failing to start on busy Linux and macOS accounts.** The process
-  limit counted every process the user already had; it is now that baseline plus
-  `SANDBOX_PIDS_LIMIT`.
-- **Plots failing with out-of-memory under the host runtime.** The default ceiling
-  is 4 to 8 GiB of address space, and native thread pools are capped at four.
-- **Unreachable Docker ran code inside the API process.** It no longer does.
-- **Small local models finish.** Models of 4B or less use the compact loop, are
-  capped at 1,024 output tokens and run with Ollama thinking off.
-- **`WORKER_PROVIDER` and `VISION_PROVIDER`** run those roles on another provider,
-  and redaction follows them there.
-- **Cloud outages fail in seconds.** Clients retry once, and a 503/504 says so.
-- **CLI against a running backend.** `run`, `run-follow`, `sessions`, `workflow`
-  and `status --url` work outside a checkout, flags may follow a verb or ID
-  (`sessions list --json`), and `status` honours `--url` and `WIZARD_API_URL`.
-- **Missing database driver errors now give a command that works.** They name the
-  missing module and install it into the backend's own interpreter (a CLI
-  install's `uv` environment has no `pip`), using the binary PostgreSQL wheels.
-- **SQL panel showed no rows.** `/api/workflows/sql` applied model redaction to
-  the result it returned to you, so a data-private session saw an empty table.
-  Rows are now returned to the caller; results headed to a model stay redacted.
-- **Security and isolation hardening**: Stripped backend environment secrets
-  from `HostSession` child processes, signalled `interrupt()` when a runtime
-  daemon execution times out, closed `CodeGuard` AST denylist gaps (`pathlib`,
-  `builtins`, `glob`, `sqlite3`, `runpy`, `httpx`, `aiohttp`, `ssl`,
-  `socketserver`, aliased `eval`/`exec`/`compile`/`__import__`, and unpacked
-  reflection args), removed dangerous builtins from daemon `exec_globals`,
-  reported actual macOS/host sandbox containment status accurately, validated
-  Docker container configs with `validate_container_config()`, and enforced
-  `X-API-Key` across read, preview, workspace, SSE, and workflow routes when
-  `API_KEY` is configured.
-- **Control-plane and persistence fixes**: Fixed multi-step self-heal
-  trajectory recording to use `retries_total`, deduplicated re-looped
-  validator/critic findings, wired `HypothesisSet` evidence transitions and
-  `check_table_grounding()`, pruned orphaned `evidence_edges`, evicted
-  disposed `session_locks`, released idempotency locks on busy 409s, and
-  enforced `grounding_ok` in `scripts/benchmark_harness/grading.py`.
-- **`import lightgbm` failed in every standard and full Docker sandbox.** Its
-  wheel needs the system OpenMP runtime (`libgomp1`), which `python:slim` does
-  not ship, while the capability probe still told the model lightgbm was
-  available. The image installs it now; rebuild the image as described above.
-- **Dependabot could not open a single Python security update.** The
-  requirements files named a private Safety.dev package index that Dependabot
-  cannot authenticate to, so every pip update failed. They resolve from public
-  PyPI now; release archives already did.
-- The lockfile had drifted from `requirements.txt` again (it pinned pandas 3.0.5
-  and langchain-core 1.6.3 where the source file asks for 3.0.6 and >=1.6.4),
-  so CI tested an older stack than the one declared. Regenerated.
-- `test_host_sizing.py` read the developer's `backend/.env`, so a local
-  `LLM_NUM_CTX` failed the suite on that machine while CI stayed green.
+**Files, search and storage**
+- Parquet, Excel, JSON and TSV uploads keep their format in the sandbox.
+- Malformed CSV rows are counted in a warning, and a size-limited import says it is partial.
+- Local embeddings are used when remote ones are off; with no model, search ranks by
+  keywords. A failed embedding model is named. Gemini embeddings respect `GEMINI_BASE_URL`.
+- A failed web search says so.
+- A failed `str.replace` with a missing value now tells the model how to fix it.
+- Sessions remember dataset policy, permissions, data mode and model picks across restarts;
+  busy sessions are not evicted; the newest 200 memories are kept.
 
-### Changed
+**Install, CLI and runtime**
+- The first code run of every chat was about ten seconds slower under the sandbox.
+- The first question after a start no longer freezes the server for about ten seconds
+  while skills are embedded with a remote model.
+- Runtimes start on busy accounts, plots no longer run out of memory, and Docker runtimes
+  restart cleanly after their daemon dies. `lightgbm` imports in the Docker sandbox.
+- `wizard init --base-url` applies to your provider, `--database-driver postgres` installs
+  what it needs, `wizard stop` ends verified orphans, and `wizard update` keeps your ports.
+- `docker compose` no longer overrides provider settings in `backend/.env`.
+- Health and settings pages report what actually confines generated code
+  (`sandbox_mechanism`).
+- Cloud outages and quota limits fail fast and say what to do.
+- The web UI shows errors it used to swallow, keeps your draft when the connection drops,
+  and can assign the vision model. The sidebar's "Data" page is back.
+- Running the tests no longer rewrites `backend/.env`. If you ran them from a checkout,
+  check `EXECUTION_BACKEND`, `DATA_SCHEMA_ONLY` and `DATA_MODE`.
 
-- An exact repeat of a question reuses the stored answer, without a model call,
-  when rerunning its code produces the same output.
-- Dependabot auto-merges patch and minor updates only. A major update (zod 3 to
-  4 merged unreviewed while the audit was failing) now waits for a person.
-  TypeScript majors are held back until typescript-eslint supports TS 7, since
-  one major in the frontend group failed the build for all 61 updates in it.
+### Known limits
+- Large Excel, JSON and Parquet files are loaded fully into memory.
+- Anyone with a shared `API_KEY` can resume or export any session.
+- `local-only` still lets you download models, packages and skills.
+- Prompts name the session's folder by its full path, which on most installs includes
+  your computer account name.
+- Under "Summaries only", a result that is a single row (one campaign, one account) is
+  withheld from a cloud model, so the written answer may not name it. It is still shown
+  on screen.
+- Cloud answers can still be wrong in method. In testing with `gemini-2.5-flash`, per
+  account dollar amounts were wrong on two questions while the rankings were right.
+- `POST /api/models` with a provider and no model still picks a suggested model (API
+  only).
+- A provider variable exported in your shell takes precedence over `backend/.env` under
+  `docker compose`.
+- Windows restricts what generated code writes, not what it reads, and is tested only in CI.
 
 ## [v1.0.15] - 2026-09-21
 
