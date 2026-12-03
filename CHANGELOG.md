@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
+- A busy local model server (503) no longer makes Wizard switch to, and load, a second local model.
 - Unpinned cloud requests that hit 503/504 overload put the failing model on cooldown and fall back to the next suggested sibling (preferring `gemini-2.5-flash` on Gemini); global role pins only bind to their configured provider.
 - Pandas 3 `.describe()` (`numeric_only`) and `to_html()` positional-argument mistakes are surfaced clearly under schema-only redaction, verification prompts receive redacted code and reference documents, and confidence refinement respects the turn deadline.
 - Exact-repeat caching and Phase 14 verification keys now cover all loaded tables, active table key, and sorted reference document state; empty or interrupted answer synthesis marks `answer_degraded` cleanly and keeps terminal responses authoritative in the UI.

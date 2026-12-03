@@ -368,11 +368,6 @@ class AnalysisOrchestrator:
         return state.manager_model or session.models.manager
 
     @staticmethod
-    def _llm_manager_model(state: RunState, session: Session) -> str | None:
-        """Model passed to `llm_provider` for manager turns; uses fast-tier selection when chosen."""
-        return state.manager_model or session.models.manager
-
-    @staticmethod
     def _session_requires_redaction(session: Session, provider: str | None) -> bool:
         return session_requires_redaction(session, provider)
 
@@ -1021,7 +1016,7 @@ class AnalysisOrchestrator:
             prompt,
             on_delta=on_delta,
             role=LLMRole.MANAGER,
-            model=self._llm_manager_model(state, session),
+            model=self._manager_model(state, session),
             temperature=session.models.temperature,
             provider=session.models.manager_provider,
             max_tokens=self._budget(state, session, "converse", prompt, LLMRole.MANAGER),
@@ -1105,16 +1100,8 @@ class AnalysisOrchestrator:
             or LLMProvider._pinned_model_for(LLMRole.MANAGER, manager_provider)
             or "auto"
         )
-        worker_model = (
-            models.worker
-            or LLMProvider._pinned_model_for(LLMRole.WORKER, worker_provider)
-            or "auto"
-        )
-        vision_model = (
-            models.vision
-            or LLMProvider._pinned_model_for(LLMRole.VISION, vision_provider)
-            or "auto"
-        )
+        worker_model = models.worker or LLMProvider._pinned_model_for(LLMRole.WORKER, worker_provider) or "auto"
+        vision_model = models.vision or LLMProvider._pinned_model_for(LLMRole.VISION, vision_provider) or "auto"
         # One-shot answers (direct/inspect) are not verified; an investigation is.
         # Keeping them apart means a solution that was never re-derived cannot be
         # replayed as if it had been.
@@ -1123,15 +1110,9 @@ class AnalysisOrchestrator:
         # documents (keyed and sorted cleanly), and prior user turns.
         asked = state.instruction.strip() if state else ""
         context = {
-            "tables": [
-                [tbl.table_key, name, tbl.content_hash]
-                for name, tbl in sorted(session.datasets.items())
-            ],
+            "tables": [[tbl.table_key, name, tbl.content_hash] for name, tbl in sorted(session.datasets.items())],
             "active_table_key": active_key,
-            "documents": [
-                [name, document.content_hash]
-                for name, document in sorted(session.documents.items())
-            ],
+            "documents": [[name, document.content_hash] for name, document in sorted(session.documents.items())],
             "history": [
                 text
                 for message in session.history()
@@ -1362,7 +1343,7 @@ class AnalysisOrchestrator:
             prompt,
             on_delta=on_delta,
             role=LLMRole.MANAGER,
-            model=self._llm_manager_model(state, session),
+            model=self._manager_model(state, session),
             temperature=session.models.temperature,
             provider=session.models.manager_provider,
             max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
@@ -1595,7 +1576,7 @@ class AnalysisOrchestrator:
             raw = await llm_provider.acomplete(
                 prompt,
                 role=LLMRole.MANAGER,
-                model=self._llm_manager_model(state, session),
+                model=self._manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "decision", prompt, LLMRole.MANAGER),
@@ -1886,7 +1867,7 @@ class AnalysisOrchestrator:
             revised = await llm_provider.acomplete(
                 prompt,
                 role=LLMRole.MANAGER,
-                model=self._llm_manager_model(state, session),
+                model=self._manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
@@ -3142,7 +3123,7 @@ class AnalysisOrchestrator:
                 prompt,
                 on_delta=on_delta,
                 role=LLMRole.MANAGER,
-                model=self._llm_manager_model(state, session),
+                model=self._manager_model(state, session),
                 temperature=session.models.temperature,
                 provider=session.models.manager_provider,
                 max_tokens=self._budget(state, session, "answer", prompt, LLMRole.MANAGER),

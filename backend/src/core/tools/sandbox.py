@@ -283,6 +283,8 @@ class SandboxPool:
         self._client_checked = False
         self._sessions: dict[str, SandboxSession] = {}
         self.start_errors: dict[str, str] = {}
+        #: Sessions whose container came up but whose daemon never answered.
+        self.unready: set[str] = set()
         self._lock = threading.Lock()
         atexit.register(self.shutdown)
 
@@ -344,10 +346,13 @@ class SandboxPool:
                 return session
             session = SandboxSession(self.client, session_id, self.workspace_for(session_id))
             try:
+                self.unready.discard(session_id)
                 session.start()
             except Exception as exc:
                 logger.error("Failed to start sandbox session", session=session_id, error=str(exc))
                 self.start_errors[session_id] = str(exc)
+                if isinstance(exc, DaemonUnavailableError):
+                    self.unready.add(session_id)
                 session.stop()
                 return None
             self.start_errors.pop(session_id, None)

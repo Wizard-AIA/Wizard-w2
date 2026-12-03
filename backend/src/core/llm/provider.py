@@ -225,7 +225,9 @@ class LLMProvider:
             return True
         return bool(_GATEWAY_STATUS.search(str(exc)))
 
-    def _is_pinned_request(self, role: LLMRole, resolved_provider: str, model: str | None, allow_fallback: bool) -> bool:
+    def _is_pinned_request(
+        self, role: LLMRole, resolved_provider: str, model: str | None, allow_fallback: bool
+    ) -> bool:
         if self._pinned_model_for(role, resolved_provider):
             return True
         return bool((model or "").strip()) and not allow_fallback
@@ -244,7 +246,8 @@ class LLMProvider:
         spec = self.resolve(
             role, model=model, temperature=temperature, provider=provider, max_tokens=max_tokens, data_mode=data_mode
         )
-        pinned = self._is_pinned_request(role, spec.provider, model, allow_fallback)
+        # A busy local server also answers 503; a second model there only costs memory.
+        pinned = spec.provider in LOCAL_PROVIDERS or self._is_pinned_request(role, spec.provider, model, allow_fallback)
         if not pinned and spec.model in self._cooled_down(spec.provider):
             replacement = self.default_model_for(role, spec.provider)
             if replacement and replacement != spec.model:
@@ -626,9 +629,7 @@ class LLMProvider:
         if spec.api_style == "ollama" and spec.model:
             from src.core.llm.registry import model_registry
 
-            forces_thinking = model_registry.forces_thinking(
-                spec.model, spec.base_url or settings.OLLAMA_BASE_URL
-            )
+            forces_thinking = model_registry.forces_thinking(spec.model, spec.base_url or settings.OLLAMA_BASE_URL)
 
         with self._lock:
             client = self._clients.get(key)
@@ -867,7 +868,9 @@ class LLMProvider:
                 raise LLMUnavailableError(self._unavailable_message(spec))
             co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
             try:
-                async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                async with endpoint_admission.hold_async(
+                    spec.provider, base_url=spec.base_url, co_resident=co_resident
+                ):
                     response = await client.ainvoke(prompt)
                 text = self._extract_text(response)
                 self._record(spec, role, session_id, response, prompt, text)
@@ -947,7 +950,9 @@ class LLMProvider:
             produced: list[str] = []
             counted: Any = None
             try:
-                async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                async with endpoint_admission.hold_async(
+                    spec.provider, base_url=spec.base_url, co_resident=co_resident
+                ):
                     async for chunk in client.astream(prompt):
                         text = self._extract_text(chunk)
                         if getattr(chunk, "usage_metadata", None) or getattr(chunk, "response_metadata", None):

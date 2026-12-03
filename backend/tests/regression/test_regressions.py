@@ -959,3 +959,33 @@ def test_unready_sandbox_tears_down_container_and_bounds_ping_timeout(monkeypatc
         scoped2.setattr(SandboxSession, "stop", lambda self: None)
         with pytest.raises(DaemonUnavailableError, match="HOST_SANDBOX=require"):
             rt_mod.get_runtime("blocked-docker-session")
+
+
+def test_an_unready_docker_sandbox_never_falls_back_in_process(monkeypatch) -> None:
+    """Under the default best-effort, code ran inside the API process instead."""
+    from src.config import settings
+    from src.core.tools import runtime as rt_mod, sandbox as sb_mod
+    from src.core.tools.daemon import DaemonUnavailableError
+
+    pool = sb_mod.SandboxPool()
+    pool._client = object()
+    pool._client_checked = True
+    monkeypatch.setattr(pool, "workspace_for", lambda sid: None)
+
+    class NeverReady:
+        def __init__(self, *args) -> None:
+            pass
+
+        def start(self) -> None:
+            raise DaemonUnavailableError("Sandbox daemon did not become ready.")
+
+        def stop(self) -> None:
+            pass
+
+    monkeypatch.setattr(sb_mod, "SandboxSession", NeverReady)
+    monkeypatch.setattr(sb_mod, "sandbox_pool", pool)
+    monkeypatch.setattr(rt_mod, "active_backend", lambda: "docker")
+    monkeypatch.setattr(settings, "HOST_SANDBOX", "best-effort")
+
+    with pytest.raises(DaemonUnavailableError, match="Code was not run"):
+        rt_mod.get_runtime("slow-docker-session")

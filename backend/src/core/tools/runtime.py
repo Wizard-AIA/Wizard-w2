@@ -107,6 +107,11 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
         if settings.HOST_SANDBOX == "require":
             reason = sandbox_pool.start_errors.get(session_id, "the Docker sandbox failed to start")
             raise DaemonUnavailableError(f"Code was not run (HOST_SANDBOX=require): {reason}")
+        if session_id in sandbox_pool.unready:
+            # Docker was chosen for isolation; a slow container must not mean none at all.
+            raise DaemonUnavailableError(
+                f"Code was not run: {sandbox_pool.start_errors.get(session_id)} Please try again."
+            )
         return None
 
     if backend == "host":

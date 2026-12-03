@@ -830,7 +830,11 @@ async def test_failed_fallback_model_is_also_cooled_down(monkeypatch: pytest.Mon
         "suggest",
         lambda self, provider=None, *, exclude=frozenset(): {
             "manager": next(
-                (m for m in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.1-flash-lite-preview") if m not in exclude),
+                (
+                    m
+                    for m in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.1-flash-lite-preview")
+                    if m not in exclude
+                ),
                 None,
             ),
             "worker": "gemini-2.5-flash",
@@ -850,3 +854,27 @@ async def test_failed_fallback_model_is_also_cooled_down(monkeypatch: pytest.Mon
         await provider.acomplete("hi", role=LLMRole.MANAGER, provider="gemini", data_mode="cloud-ok")
 
     assert provider.default_model_for(LLMRole.MANAGER, "gemini") == "gemini-3.1-flash-lite-preview"
+
+
+async def test_a_busy_local_server_does_not_load_a_second_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ollama answers 503 when its queue is full; switching models only costs memory."""
+    monkeypatch.setattr(settings, "MODEL_NAME", "")
+    calls: list[str] = []
+
+    class _Busy:
+        def __init__(self, model: str) -> None:
+            self.model = model
+
+        async def ainvoke(self, prompt: str):
+            calls.append(self.model)
+            raise RuntimeError("Error code: 503 - server busy")
+
+    provider = LLMProvider()
+    monkeypatch.setattr(provider, "default_model_for", lambda role, provider=None: "qwen3:4b")
+    monkeypatch.setattr(provider, "get_client", lambda spec: _Busy(spec.model))
+
+    with pytest.raises(LLMUnavailableError):
+        await provider.acomplete("hi", role=LLMRole.MANAGER, provider="ollama", data_mode="local-only")
+
+    assert calls == ["qwen3:4b"]
+    assert provider._cooled_down("ollama") == frozenset()

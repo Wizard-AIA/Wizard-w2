@@ -522,7 +522,9 @@ class ModelRegistry:
         return self._forced_think[key]
 
     # ------------------------------------------------------------------ #
-    def suggest(self, provider: str | None = None, *, exclude: set[str] | frozenset[str] = frozenset()) -> dict[str, str | None]:
+    def suggest(
+        self, provider: str | None = None, *, exclude: set[str] | frozenset[str] = frozenset()
+    ) -> dict[str, str | None]:
         """Picks a reasonable default per role from what is installed."""
         name = settings.resolve_provider(provider)
         models = self.list_models(provider=name)
