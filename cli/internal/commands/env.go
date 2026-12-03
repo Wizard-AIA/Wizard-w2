@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"wizard/internal/appdir"
 	"wizard/internal/installkind"
@@ -107,6 +109,30 @@ func (e *Env) BackendEnvPath() string        { return filepath.Join(e.BackendDir
 // --python <VenvPython>` instead (see deps.go).
 func (e *Env) VenvPython() string  { return venvExe(e.VenvDir, "python") }
 func (e *Env) VenvUvicorn() string { return venvExe(e.VenvDir, "uvicorn") }
+
+// RuntimePython is the interpreter for commands that only run backend code
+// (`mcp`, `skills`): WIZARD_PYTHON, else the managed venv, else a checkout's
+// own .venv. `init`, `update` and `start` use VenvPython alone, so nothing is
+// ever installed into an environment Wizard did not create.
+func (e *Env) RuntimePython() (string, bool) {
+	var candidates []string
+	if configured := strings.TrimSpace(os.Getenv("WIZARD_PYTHON")); configured != "" {
+		if resolved, err := exec.LookPath(configured); err == nil {
+			return resolved, true
+		}
+		return configured, false
+	}
+	candidates = append(candidates, e.VenvPython())
+	if e.RepoRoot != "" {
+		candidates = append(candidates, venvExe(filepath.Join(e.RepoRoot, ".venv"), "python"))
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, true
+		}
+	}
+	return e.VenvPython(), false
+}
 
 func venvExe(venvDir, name string) string {
 	if runtime.GOOS == "windows" {

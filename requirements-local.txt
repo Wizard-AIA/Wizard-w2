@@ -12,9 +12,6 @@
 # and the model is told exactly that, so a partial install means the agent is
 # offered a smaller toolkit -- not that it writes code which then fails.
 
-# SQL over dataframes. Usually the fastest route through a large join.
-duckdb==1.5.5
-
 # Multithreaded dataframe execution for large group-bys and joins.
 polars==1.44.2
 

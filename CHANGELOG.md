@@ -7,6 +7,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 ## [Unreleased]
 
 ### Added
+- **`wizard init` asks which install you want.** It reads RAM and GPU, suggests
+  `cloud` or `local/full`, and offers the PostgreSQL driver (`psycopg`, LGPL).
+  `--profile` and `--database-driver` set them from scripts; `update` keeps the
+  choice. DuckDB and sqlite-vec are now in every install.
+- `wizard mcp` and `wizard skills` can use `WIZARD_PYTHON` or a checkout's `.venv`.
 - **Durable Workflow DAG Engine (`core/workflows/engine.py`) and `/api/workflows`**:
   `ExecutionDAG` (`core/agent/dag.py`) now supports serializable `EdgePredicate`
   transitions, per-node retries/timeouts, mid-run `apply_patch` adaptation,

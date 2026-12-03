@@ -43,6 +43,11 @@ tabulate==0.10.0
 # Required to ingest .xlsx/.xls uploads.
 openpyxl==3.1.5
 
+# Compact local SQL and SQLite vector search are part of the lean server
+# profile; neither requires torch or a CUDA runtime.
+duckdb==1.5.5
+sqlite-vec==0.1.9
+
 # Model access. One client per provider family (see `src/providers.py`):
 #   langchain-ollama     Ollama, the local default
 #   langchain-openai     OpenAI, Gemini (its /v1beta/openai route), LM Studio, custom gateways

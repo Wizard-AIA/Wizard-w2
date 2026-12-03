@@ -1,0 +1,3 @@
+# Optional PostgreSQL connector. This file is installed only when explicitly
+# requested with `wizard init --database-driver postgres`.
+psycopg[binary]>=3.2,<4

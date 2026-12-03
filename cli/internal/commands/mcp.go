@@ -63,8 +63,9 @@ func RunMCP(env *Env, args []string) int {
 		return exitcode.Usage
 	}
 
-	if !env.VenvExists() {
-		fmt.Fprintln(env.Err, "Wizard Python environment not found. Run `wizard setup` first.")
+	python, found := env.RuntimePython()
+	if !found {
+		fmt.Fprintln(env.Err, "Wizard Python environment not found. Run `wizard init` first.")
 		return exitcode.Environment
 	}
 
@@ -82,7 +83,7 @@ func RunMCP(env *Env, args []string) int {
 		pyArgs = append(pyArgs, "--allow-analyze")
 	}
 
-	cmd := exec.Command(env.VenvPython(), pyArgs...)
+	cmd := exec.Command(python, pyArgs...)
 	cmd.Dir = env.BackendDir
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = env.Out

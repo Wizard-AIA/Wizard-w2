@@ -77,7 +77,7 @@ command: `--no-color` (also `NO_COLOR`) and `--verbose`.
 
 | Command | What it does |
 |---|---|
-| `wizard init` | Sets Wizard up: chooses a provider and models, checks (and offers to install) prerequisites, writes `backend/.env`, creates a venv under the config directory with `uv`, installs backend requirements, and builds the frontend's production `standalone` bundle. On a terminal it is interactive (see [Interactive setup](#interactive-setup)); `--non-interactive` never prompts and `--interactive` forces prompts. Prerequisites follow the [version policy](#prerequisites) below; `--install-prerequisites` opts in for scripts and `--no-install-prerequisites` only checks. It only requires Ollama when the chosen configuration needs a local model server. `--pull-models` also `ollama pull`s a default manager/worker pair. Reads host RAM and, if the default pair clearly won't fit and neither `--manager-model` nor `--worker-model` was given, pins one smaller model for both roles in the `.env` it creates (announced, not silent); an explicit model flag is always respected. `--provider`/`--data-mode`/key flags configure a local, hybrid or cloud setup in the same run, see [Local, hybrid and cloud setups](#local-hybrid-and-cloud-setups). After configuring it keeps a private copy of `backend/.env` in the config directory and restores it if the package directory is later replaced (a `brew upgrade`, a reinstall). |
+| `wizard init` | Sets Wizard up: suggests a dependency profile from detected RAM/GPU, checks (and offers to install) prerequisites, writes `backend/.env`, creates or reuses a Python environment, installs backend requirements, and builds the frontend's production `standalone` bundle. The choice is recorded and reused by `wizard update` and later `init` runs (an install made before profiles keeps the local toolkit). `--profile cloud` is the non-interactive default for a new install; it installs the core server, DuckDB, and sqlite-vec without the local analysis toolkit. `--profile local` or `--profile full` adds `requirements-local.txt`. On a terminal a bare run offers the profile and optional PostgreSQL driver; `--non-interactive` never prompts and `--interactive` forces prompts. `--database-driver postgres` explicitly adds `psycopg[binary]` (LGPL). Prerequisites follow the [version policy](#prerequisites) below; `--install-prerequisites` opts in for scripts and `--no-install-prerequisites` only checks. It only requires Ollama when the chosen configuration needs a local model server. `--pull-models` also `ollama pull`s a default manager/worker pair. Reads host RAM and, if the default pair clearly won't fit and neither `--manager-model` nor `--worker-model` was given, pins one smaller model for both roles in the `.env` it creates (announced, not silent); an explicit model flag is always respected. `--provider`/`--data-mode`/key flags configure a local, hybrid or cloud setup in the same run, see [Local, hybrid and cloud setups](#local-hybrid-and-cloud-setups). After configuring it keeps a private copy of `backend/.env` in the config directory and restores it if the package directory is later replaced (a `brew upgrade`, a reinstall). |
 | `wizard start` | Re-execs itself into a detached background supervisor (backend + frontend), waits until the backend answers healthy, checks the backend's reported API version against this binary's compat marker, then opens a browser. `--backend-port`/`--frontend-port` (validated as 1-65535) override the 8000/3000 defaults; `--timeout` bounds the wait; `--no-browser` skips opening one. Tools outside the shell's PATH (a keg-only Homebrew formula, a user-level pnpm) are added to the supervisor's PATH after your own. |
 | `wizard stop` | Idempotent. Asks the supervisor to stop and waits for it to clean up; falls back to a forced kill of the recorded pids if it doesn't. |
 | `wizard delete` | Stops Wizard and deletes its user-level config, credentials, connections, skills, logs, and managed venv, plus `backend/.env`. The checkout and CLI remain installed. Prompts for confirmation; use `--yes` for automation or `--keep-env` to preserve the checkout's `.env`. |
@@ -96,6 +96,12 @@ command: `--no-color` (also `NO_COLOR`) and `--verbose`.
 ### Interactive setup
 
 On a terminal a bare `wizard init` is a guided flow:
+
+- **Dependency profile:** init reports detected RAM and GPU and suggests a
+  profile. `cloud` is the lean core server plus DuckDB and sqlite-vec; it does
+  not install PyTorch or CUDA. `local/full` adds `requirements-local.txt` for
+  the in-process analysis toolkit. The optional PostgreSQL driver is offered
+  separately and is never selected by default.
 
 - **Menus are real dropdowns** where the terminal supports ANSI cursor control:
   the highlighted row is marked, long lists scroll, typing jumps to a match,
@@ -223,6 +229,7 @@ A few things this does for you beyond writing the flag values into
 | Variable | Effect |
 |---|---|
 | `WIZARD_ROOT` | directory containing `backend/` and `frontend/` (only needed for a source build) |
+| `WIZARD_PYTHON` | Python interpreter for `wizard mcp` and `wizard skills`. Without it they use the config-directory venv, else the checkout's `.venv`. `init`, `update` and `start` always use the managed venv |
 | `WIZARD_CONFIG_DIR` | overrides the settings/credentials/logs/venv location |
 | `NO_COLOR`, `--no-color` | disable colour (`--no-color` and `--verbose` go before the command: `wizard --no-color doctor`) |
 | `WIZARD_ASCII=1` | ASCII symbols only |

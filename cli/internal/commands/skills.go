@@ -19,12 +19,13 @@ import (
 // before writing anything (unless `--yes` is given), and that prompt has to
 // reach a real terminal to be answered.
 func RunSkills(env *Env, args []string) int {
-	if !env.VenvExists() {
+	python, found := env.RuntimePython()
+	if !found {
 		fmt.Fprintln(env.Err, "No Python environment found at "+env.VenvDir+"; run `wizard init` first.")
 		return 1
 	}
 
-	cmd := exec.Command(env.VenvPython(), append([]string{"main.py", "skills"}, args...)...)
+	cmd := exec.Command(python, append([]string{"main.py", "skills"}, args...)...)
 	cmd.Dir = env.BackendDir
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = env.Out
@@ -39,6 +40,6 @@ func RunSkills(env *Env, args []string) int {
 		// code is the only thing left to forward.
 		return exitErr.ExitCode()
 	}
-	fmt.Fprintf(env.Err, "could not run `%s main.py skills`: %v\n", env.VenvPython(), err)
+	fmt.Fprintf(env.Err, "could not run `%s main.py skills`: %v\n", python, err)
 	return 1
 }

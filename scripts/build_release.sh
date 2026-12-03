@@ -113,7 +113,7 @@ fi
 # back. Every `--hash=...` line is left untouched; hashes pin the wheel's
 # bytes, not where it came from.
 echo "Rewriting requirements files to drop any non-default package index..."
-for req_file in requirements.txt requirements.lock.txt requirements-local.txt requirements-optional.txt; do
+for req_file in requirements.txt requirements.lock.txt requirements-local.txt requirements-optional.txt requirements-postgres.txt; do
   path="$BASE_STAGE/$req_file"
   [ -f "$path" ] || continue
   sed -i.bak -E '/^(-i |--index-url|--extra-index-url)/d' "$path"

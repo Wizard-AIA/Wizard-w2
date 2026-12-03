@@ -18,6 +18,32 @@ func newTestEnv(t *testing.T, backendDir string) *Env {
 	}
 }
 
+func TestInstallProfileRecommendationAndPrompt(t *testing.T) {
+	if got := recommendInstallProfile(8*1024*1024*1024, true, true); got != "cloud" {
+		t.Fatalf("8 GiB profile = %q, want cloud", got)
+	}
+	if got := recommendInstallProfile(32*1024*1024*1024, true, false); got != "cloud" {
+		t.Fatalf("no-GPU profile = %q, want cloud", got)
+	}
+	if got := recommendInstallProfile(32*1024*1024*1024, true, true); got != "local/full" {
+		t.Fatalf("capable host profile = %q, want local/full", got)
+	}
+	if got := recommendInstallProfile(0, false, true); got != "cloud" {
+		t.Fatalf("unknown-RAM profile = %q, want cloud", got)
+	}
+
+	var out bytes.Buffer
+	input := strings.NewReader("2\n\n")
+	selected, err := promptLineChoice(&out, input, "Profile", []string{"cloud", "local/full"}, "cloud")
+	if err != nil || selected != "local/full" {
+		t.Fatalf("promptLineChoice() = (%q, %v), want local/full", selected, err)
+	}
+	next, err := promptLineChoice(&out, input, "Driver", []string{"none", "postgres"}, "none")
+	if err != nil || next != "none" {
+		t.Fatalf("next choice = (%q, %v), want default after blank input", next, err)
+	}
+}
+
 func writeExampleEnv(t *testing.T, backendDir string) {
 	t.Helper()
 	content := "APP_NAME=Wizard\n" +

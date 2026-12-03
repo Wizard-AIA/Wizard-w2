@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 
 	"wizard/internal/hostinfo"
 )
@@ -27,6 +29,8 @@ func RunInit(env *Env, args []string) int {
 	noInstallPrerequisites := fs.Bool("no-install-prerequisites", false, "Only check prerequisites; never install missing tools.")
 	managerModel := fs.String("manager-model", "qwen3:8b", "Model to pull for the manager role with --pull-models.")
 	workerModel := fs.String("worker-model", "qwen2.5-coder:7b", "Model to pull for the worker role with --pull-models.")
+	profile := fs.String("profile", "", "Dependency profile: cloud (default), or local/full (aliases: local, full).")
+	databaseDriver := fs.String("database-driver", "", "Optional database driver extra: postgres (psycopg[binary], LGPL).")
 	embeddingProvider := fs.String("embedding-provider", "", "Pin EMBEDDING_PROVIDER: ollama | lmstudio | openai | gemini | custom_gateway. Empty follows --provider; Anthropic does not support embeddings.")
 	embeddingModel := fs.String("embedding-model", "", "Model to use for embeddings (e.g. nomic-embed-text, bge-m3, text-embedding-3-small).")
 	provider := fs.String("provider", "", "Pin API_PROVIDER: ollama | lmstudio | anthropic | openai | gemini | custom_gateway. Empty leaves backend/.env's existing/default value.")
@@ -59,7 +63,7 @@ func RunInit(env *Env, args []string) int {
 	hasConfigFlags := false
 	for _, name := range []string{
 		"provider", "data-mode", "manager-model", "worker-model", "embedding-provider",
-		"embedding-model", "base-url", "lmstudio-key", "anthropic-key", "openai-key",
+		"embedding-model", "base-url", "lmstudio-key", "anthropic-key", "openai-key", "profile", "database-driver",
 		"gemini-key", "gateway-url", "gateway-key",
 	} {
 		hasConfigFlags = hasConfigFlags || explicit[name]
@@ -80,20 +84,85 @@ func RunInit(env *Env, args []string) int {
 		fmt.Fprintf(env.Err, "invalid --data-mode %q; must be one of: local-only, hybrid, cloud-only\n", *dataMode)
 		return 2
 	}
+	if *profile != "" && !validInstallProfile(*profile) {
+		fmt.Fprintf(env.Err, "invalid --profile %q; must be one of: cloud, local, full, local/full\n", *profile)
+		return 2
+	}
+	if *profile == "local/full" {
+		*profile = "full"
+	}
+	if *databaseDriver != "" && *databaseDriver != "postgres" {
+		fmt.Fprintf(env.Err, "invalid --database-driver %q; only postgres is currently available\n", *databaseDriver)
+		return 2
+	}
 	if *embeddingProvider != "" && !embeddingProviders[*embeddingProvider] {
 		fmt.Fprintf(env.Err, "invalid --embedding-provider %q; must be one of: ollama, lmstudio, openai, gemini, custom_gateway (Anthropic does not provide embeddings)\n", *embeddingProvider)
 		return 2
+	}
+	ramBytes, ramErr := hostinfo.TotalRAMBytes()
+	gpu := detectGPU()
+	recommendedProfile := recommendInstallProfile(ramBytes, ramErr == nil, gpu)
+	if ramErr == nil {
+		fmt.Fprintf(env.Out, "[HOST] RAM: %.1f GiB; GPU detected: %t. Suggested install profile: %s.\n", float64(ramBytes)/(1024*1024*1024), gpu, recommendedProfile)
+	} else {
+		fmt.Fprintf(env.Out, "[HOST] RAM: unavailable; GPU detected: %t. Suggested install profile: %s.\n", gpu, recommendedProfile)
+	}
+
+	// A re-run keeps what was chosen before unless a flag says otherwise.
+	recordedProfile, recordedDriver, recorded := loadInstallChoice(env)
+	if recorded && *databaseDriver == "" {
+		*databaseDriver = recordedDriver
 	}
 
 	// --pull-models is an operational request, not a request to re-open the
 	// setup questionnaire. Use --interactive when both behaviors are wanted.
 	if shouldPromptInit(env.In, *interactive, *nonInteractive, hasConfigFlags || *pullModels) {
 		fmt.Fprintln(env.Out, "\nWizard setup (press Enter to keep the shown default; use --non-interactive for automation)")
+		if *profile == "" {
+			current := recommendedProfile
+			if recorded {
+				current = map[string]string{"cloud": "cloud"}[recordedProfile]
+				if current == "" {
+					current = "local/full"
+				}
+			}
+			selected, err := promptLineChoice(env.Out, env.In, "Install profile", []string{"cloud", "local/full"}, current)
+			if err != nil {
+				fmt.Fprintf(env.Err, "Install profile prompt failed: %v\n", err)
+				return 2
+			}
+			if selected == "local/full" {
+				*profile = "full"
+			} else {
+				*profile = selected
+			}
+		}
+		if *databaseDriver == "" {
+			selected, err := promptLineChoice(env.Out, env.In, "Optional database driver", []string{"none", "postgres (psycopg[binary], LGPL)"}, "none")
+			if err != nil {
+				fmt.Fprintf(env.Err, "Database driver prompt failed: %v\n", err)
+				return 2
+			}
+			if strings.HasPrefix(selected, "postgres") {
+				*databaseDriver = "postgres"
+			}
+		}
 		if err := promptInitSettings(env, &settings); err != nil {
 			fmt.Fprintf(env.Err, "Interactive setup cancelled: %v\n", err)
 			return 2
 		}
 	}
+	if *profile == "" {
+		*profile = "cloud"
+		if recorded {
+			*profile = recordedProfile
+		}
+	}
+	fmt.Fprintf(env.Out, "[INSTALL] Dependency profile: %s", *profile)
+	if *databaseDriver != "" {
+		fmt.Fprintf(env.Out, "; database driver: %s", *databaseDriver)
+	}
+	fmt.Fprintln(env.Out, ".")
 	*provider = settings.provider
 	*dataMode = settings.dataMode
 	*baseURL = settings.baseURL
@@ -279,9 +348,15 @@ func RunInit(env *Env, args []string) int {
 		fmt.Fprintf(env.Err, "note: could not save a backup of backend/.env (%v)\n", err)
 	}
 
-	if err := installDependencies(env, python); err != nil {
+	if err := installDependenciesFor(env, python, *profile, *databaseDriver); err != nil {
 		fmt.Fprintf(env.Err, "%v\n", err)
 		return 1
+	}
+	if err := saveInstallChoice(env, *profile, *databaseDriver); err != nil {
+		fmt.Fprintf(env.Err, "note: could not record the install profile (%v)\n", err)
+	}
+	if *profile == "cloud" {
+		fmt.Fprintln(env.Out, "For local models and the full analysis toolkit: wizard init --profile local")
 	}
 
 	switch {
@@ -438,4 +513,94 @@ func ensureVenv(env *Env, python ToolCheck) error {
 	}
 	fmt.Fprintln(env.Out, "\nCreating a Python environment at", env.VenvDir)
 	return runStreamed(env, env.RepoRoot, "uv", []string{"venv", "--python", python.Path, env.VenvDir})
+}
+
+func validInstallProfile(profile string) bool {
+	return profile == "cloud" || profile == "local" || profile == "full" || profile == "local/full"
+}
+
+func recommendInstallProfile(ramBytes uint64, ramKnown, gpuDetected bool) string {
+	if ramKnown && ramBytes >= 16*1024*1024*1024 && gpuDetected {
+		return "local/full"
+	}
+	return "cloud"
+}
+
+// promptLineChoice consumes one byte at a time so it cannot buffer answers
+// intended for the next init prompt. That matters when --interactive is used
+// with piped input as well as on a terminal.
+func promptLineChoice(out io.Writer, in io.Reader, label string, options []string, current string) (string, error) {
+	if in == nil {
+		in = os.Stdin
+	}
+	fmt.Fprintf(out, "\n%s (default: %s):\n", label, current)
+	for i, option := range options {
+		fmt.Fprintf(out, "  %d) %s\n", i+1, option)
+	}
+	fmt.Fprint(out, "Choice: ")
+	var line []byte
+	one := []byte{0}
+	for {
+		n, err := in.Read(one)
+		if n > 0 {
+			if one[0] == '\n' || one[0] == '\r' {
+				break
+			}
+			line = append(line, one[0])
+		}
+		if err != nil {
+			if err == io.EOF && len(line) == 0 {
+				return current, nil
+			}
+			if err == io.EOF {
+				break
+			}
+			return "", err
+		}
+	}
+	choice := strings.TrimSpace(string(line))
+	if choice == "" {
+		return current, nil
+	}
+	for i, option := range options {
+		if choice == fmt.Sprint(i+1) || choice == option {
+			return option, nil
+		}
+	}
+	return "", fmt.Errorf("invalid choice %q", choice)
+}
+
+// detectGPU uses local OS device metadata only; it never runs a vendor utility
+// or makes a network request. Linux PCI vendor IDs cover integrated and
+// discrete graphics. macOS exposes Metal on supported machines; on Windows a
+// configured CUDA driver path is the available no-process probe.
+func detectGPU() bool {
+	switch runtime.GOOS {
+	case "linux":
+		if _, err := os.Stat("/dev/nvidia0"); err == nil {
+			return true
+		}
+		devices, err := os.ReadDir("/sys/bus/pci/devices")
+		if err != nil {
+			return false
+		}
+		for _, device := range devices {
+			vendor, err := os.ReadFile(filepath.Join("/sys/bus/pci/devices", device.Name(), "vendor"))
+			if err == nil && (strings.TrimSpace(string(vendor)) == "0x10de" || strings.TrimSpace(string(vendor)) == "0x1002") {
+				class, err := os.ReadFile(filepath.Join("/sys/bus/pci/devices", device.Name(), "class"))
+				if err == nil && strings.HasPrefix(strings.TrimSpace(string(class)), "0x03") {
+					return true
+				}
+			}
+		}
+	case "darwin":
+		_, err := os.Stat("/System/Library/Frameworks/Metal.framework")
+		return err == nil
+	case "windows":
+		if _, err := os.Stat(filepath.Join(os.Getenv("SystemRoot"), "System32", "nvml.dll")); err == nil {
+			return true
+		}
+		return os.Getenv("CUDA_PATH") != ""
+	}
+	return false
 }
