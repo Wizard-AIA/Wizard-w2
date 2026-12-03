@@ -97,6 +97,39 @@ def _limit_native_thread_pools(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def _seed_plot_cache(cache_dir: str) -> None:
+    """Copies the backend's matplotlib font list into a runtime's private cache.
+
+    Each session has its own cache directory, so the first ``import
+    matplotlib.pyplot`` of every session rebuilt the list: about ten seconds on
+    macOS, added to the first question of every chat.
+
+    Model code can write inside ``cache_dir`` and this process is not confined,
+    so a link planted there is never followed.
+    """
+    if not cache_dir:
+        return
+    target = Path(cache_dir)
+    try:
+        import matplotlib
+        import matplotlib.font_manager  # noqa: F401 - builds this install's list on first use
+
+        if target.is_symlink():
+            return
+        target.mkdir(parents=True, exist_ok=True)
+        # O_EXCL refuses anything already at the path, a dangling link included.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        for source in Path(matplotlib.get_cachedir()).glob("fontlist-*.json"):
+            try:
+                descriptor = os.open(target / source.name, flags, 0o600)
+            except FileExistsError:
+                continue
+            with os.fdopen(descriptor, "wb") as out:
+                out.write(source.read_bytes())
+    except Exception as exc:  # only a speed-up: without it the child builds its own
+        logger.debug("Could not seed the runtime's plot cache", error=str(exc))
+
+
 class HostSession(DaemonClient):
     """One subprocess bound to one user session."""
 
@@ -182,6 +215,7 @@ class HostSession(DaemonClient):
         # writable root covers -- so an unredirected child fails on `import
         # matplotlib`, before any generated code exists.
         env.update(plan.env)
+        _seed_plot_cache(env.get("MPLCONFIGDIR", ""))
 
         creation_flags = 0
         preexec = None

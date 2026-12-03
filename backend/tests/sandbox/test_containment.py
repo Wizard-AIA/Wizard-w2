@@ -133,6 +133,23 @@ def _attempt(running, body: str) -> str:
     return str(output)
 
 
+def test_the_runtime_starts_with_the_backends_font_list(session) -> None:
+    """Rebuilding it cost about ten seconds on the first code run of every session."""
+    import hashlib
+
+    import matplotlib
+    import matplotlib.font_manager  # noqa: F401
+
+    output = _attempt(
+        session,
+        "import hashlib, pathlib, matplotlib, matplotlib.pyplot\n"
+        "for p in pathlib.Path(matplotlib.get_cachedir()).glob('fontlist-*.json'):\n"
+        "    print(hashlib.sha256(p.read_bytes()).hexdigest())",
+    )
+    for source in Path(matplotlib.get_cachedir()).glob("fontlist-*.json"):
+        assert hashlib.sha256(source.read_bytes()).hexdigest() in output
+
+
 def test_the_analysis_stack_still_works_inside_the_sandbox(session) -> None:
     output = _attempt(
         session,
