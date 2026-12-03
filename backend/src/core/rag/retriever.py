@@ -31,64 +31,13 @@ import pandas as pd
 
 from src.config import settings
 from src.core.database import db_mgr
-from src.core.embeddings import embedding_service
+from src.core.embeddings import LEXICAL_STOPWORDS, _bm25_scores, _lexical_tokens, embedding_service
 from src.core.rag.hybrid_search import reciprocal_rank_fusion
 from src.core.rag.reranker import get_reranker
 from src.utils.logging import logger
 
 
-STOPWORDS = frozenset(
-    {
-        "the",
-        "a",
-        "an",
-        "and",
-        "or",
-        "of",
-        "to",
-        "in",
-        "on",
-        "for",
-        "by",
-        "with",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "show",
-        "me",
-        "please",
-        "can",
-        "you",
-        "what",
-        "which",
-        "how",
-        "many",
-        "much",
-        "give",
-        "get",
-        "make",
-        "plot",
-        "chart",
-        "graph",
-        "data",
-        "dataset",
-        "column",
-        "columns",
-        "row",
-        "rows",
-        "value",
-        "values",
-        "using",
-        "use",
-        "from",
-        "that",
-        "this",
-        "it",
-        "all",
-    }
-)
+STOPWORDS = LEXICAL_STOPWORDS
 
 
 @dataclass
@@ -103,8 +52,7 @@ class RetrievedChunk:
 
 def tokenize(text: str) -> set[str]:
     """Content words only, lowercased."""
-    tokens = re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{1,}", str(text).lower())
-    return {t for t in tokens if t not in STOPWORDS}
+    return set(_lexical_tokens(text))
 
 
 def mentions_column(query: str, column: str) -> bool:
@@ -193,7 +141,7 @@ class ContextRetriever:
         encoder_ids: list[str] | None = None,
         fts_boost: dict[int, float] | None = None,
     ) -> list[tuple[float, int]]:
-        """Combines dense similarity, FTS5 BM25 hits, and lexical overlap via RRF."""
+        """Ranks with semantic retrieval or BM25 fallback; lexical rank is not an injection defense."""
         if not candidates:
             return []
 
@@ -201,15 +149,19 @@ class ContextRetriever:
         dense_by_idx = {idx: score for score, idx in dense_ranked}
 
         query_tokens = tokenize(query)
+        bm25_scores = _bm25_scores(query_tokens, [text for text, _ in candidates])
         lexical_ranked = sorted(
-            (
-                (max(lexical_overlap(query_tokens, text), (fts_boost or {}).get(idx, 0.0)), idx)
-                for idx, (text, _) in enumerate(candidates)
-            ),
+            ((max(bm25_scores[idx], (fts_boost or {}).get(idx, 0.0)), idx) for idx in range(len(candidates))),
             key=lambda item: item[0],
             reverse=True,
         )
         lex_by_idx = {idx: score for score, idx in lexical_ranked}
+
+        # Hash vectors preserve exact token overlap, but they are not semantic.
+        # Let the corpus-level lexical scorer own fallback ordering instead of
+        # allowing incidental hash collisions to perturb the ranking.
+        if not embedding_service.is_semantic:
+            return [(score, idx) for score, idx in lexical_ranked if score >= min_score][:limit]
 
         # Keep threshold gating grounded in real semantic/lexical/FTS scores so
         # irrelevant items cannot slip in purely via RRF rank normalization.
@@ -347,7 +299,10 @@ class ContextRetriever:
             return []
 
         candidates = [(f.get("task") or "", f.get("embedding")) for f in feedbacks]
-        ranked = self._hybrid_rank(query, candidates, limit=limit, min_score=self.min_similarity)
+        encoder_ids = [str(f.get("encoder_id") or "") for f in feedbacks]
+        ranked = self._hybrid_rank(
+            query, candidates, limit=limit, min_score=self.min_similarity, encoder_ids=encoder_ids
+        )
 
         results: list[dict[str, str]] = []
         for score, index in ranked:

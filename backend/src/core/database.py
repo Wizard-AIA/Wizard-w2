@@ -83,7 +83,8 @@ SCHEMA_STATEMENTS = (
     CREATE TABLE IF NOT EXISTS feedbacks (
         task TEXT PRIMARY KEY,
         code TEXT,
-        embedding BLOB
+        embedding BLOB,
+        encoder_id TEXT DEFAULT ''
     )
     """,
     """
@@ -309,6 +310,7 @@ INDEX_STATEMENTS = (
 MIGRATIONS = (
     ("semantic_cache", "schema_hash", "TEXT"),
     ("semantic_cache", "encoder_id", "TEXT DEFAULT ''"),
+    ("feedbacks", "encoder_id", "TEXT DEFAULT ''"),
     ("trajectories", "schema_hash", "TEXT"),
     ("trajectories", "encoder_id", "TEXT DEFAULT ''"),
     ("working_memory", "session_id", "TEXT"),
@@ -560,11 +562,16 @@ class DatabaseManager:
         except Exception as e:
             logger.error("Failed to initialize SQLite database", error=str(e))
 
-    def _ensure_vec_tables(self, conn: sqlite3.Connection, dim: int = 384) -> None:
-        """Creates or upgrades sqlite-vec tables with scope and encoder metadata columns."""
+    def _ensure_vec_tables(self, conn: sqlite3.Connection, dim: int | None = None, only: str | None = None) -> None:
+        """Creates or upgrades sqlite-vec tables with scope and encoder metadata columns.
+
+        A table's width is changed only when a vector of another width is about to
+        be written to it. At startup the width is unknown, and assuming 384 would
+        drop every 768-wide index on each restart.
+        """
         if not self._has_vec:
             return
-        safe_dim = max(1, int(dim))
+        safe_dim = max(1, int(dim or 384))
         specs = {
             "vec_semantic_cache": f"embedding float[{safe_dim}], +cache_key TEXT, +encoder_id TEXT",
             "vec_trajectories": f"embedding float[{safe_dim}], +session_id TEXT, +encoder_id TEXT, +policy_scope TEXT",
@@ -573,9 +580,16 @@ class DatabaseManager:
             ),
         }
         for table, definition in specs.items():
+            if only is not None and table != only:
+                continue
             cols = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
             required = ["encoder_id", "policy_scope"] if table != "vec_semantic_cache" else ["encoder_id"]
-            if cols and not all(col in cols for col in required):
+            table_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+            existing_sql = str(table_row["sql"] or "") if table_row else ""
+            resized = dim is not None and f"float[{safe_dim}]" not in existing_sql
+            if cols and (not all(col in cols for col in required) or resized):
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING vec0({definition})")
 
@@ -592,6 +606,7 @@ class DatabaseManager:
         arr = np.asarray(embedding, dtype=np.float32).ravel()
         if arr.size == 0:
             return
+        self._ensure_vec_tables(conn, dim=arr.size, only=table)
         import struct
 
         blob = struct.pack(f"{arr.size}f", *arr.tolist())
@@ -1060,12 +1075,15 @@ class DatabaseManager:
     def get_feedbacks(self) -> list[dict[str, Any]]:
         try:
             with self._read() as conn:
-                rows = conn.execute("SELECT task, code, embedding FROM feedbacks").fetchall()
+                rows = conn.execute(
+                    "SELECT task, code, embedding, COALESCE(encoder_id, '') AS encoder_id FROM feedbacks"
+                ).fetchall()
                 return [
                     {
                         "task": row["task"],
                         "code": row["code"],
                         "embedding": self._deserialize_vector(row["embedding"]),
+                        "encoder_id": row["encoder_id"],
                     }
                     for row in rows
                 ]
@@ -1073,15 +1091,26 @@ class DatabaseManager:
             logger.error("Failed to fetch feedbacks from database", error=str(e))
             return []
 
-    def save_feedback(self, task: str, code: str, embedding: np.ndarray | None = None):
+    def save_feedback(
+        self,
+        task: str,
+        code: str,
+        embedding: np.ndarray | None = None,
+        encoder_id: str | None = None,
+    ):
         try:
+            if embedding is not None and encoder_id is None:
+                from src.core.embeddings import embedding_service
+
+                encoder_id = embedding_service.encoder_id
             with self._write() as conn:
                 conn.execute(
-                    "INSERT OR REPLACE INTO feedbacks (task, code, embedding) VALUES (?, ?, ?)",
+                    "INSERT OR REPLACE INTO feedbacks (task, code, embedding, encoder_id) VALUES (?, ?, ?, ?)",
                     (
                         task.strip().lower(),
                         code,
                         self._serialize_vector(embedding) if embedding is not None else None,
+                        encoder_id or "",
                     ),
                 )
         except Exception as e:

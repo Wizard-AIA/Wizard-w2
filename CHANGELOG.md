@@ -69,6 +69,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Local embeddings were never used when remote embeddings were off.** A model on
+  this machine is now used. Without any model, retrieval ranks by BM25 instead of
+  hashed vectors. Saved feedback records its encoder, and a vector index changes
+  width with the encoder.
 - **"What share of Enterprise accounts signed up in September?" got a chat reply.**
   Routing now recognises columns by their words (`account_id` as "accounts",
   `signup_date` as "signed up"), treats share, proportion and fraction as

@@ -30,9 +30,12 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import math
+import re
 import socket
 import threading
 import time
+from collections import Counter
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -40,10 +43,98 @@ import numpy as np
 
 from src.config import settings
 from src.core.data_mode import allows_provider
+from src.providers import is_remote_destination
 from src.utils.logging import logger
 
 
 HASH_DIM = 384  # matches all-MiniLM-L6-v2 so stored vectors stay interchangeable in size
+
+LEXICAL_STOPWORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "of",
+        "to",
+        "in",
+        "on",
+        "for",
+        "by",
+        "with",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "should",
+        "show",
+        "me",
+        "please",
+        "can",
+        "you",
+        "what",
+        "which",
+        "how",
+        "many",
+        "much",
+        "give",
+        "get",
+        "make",
+        "plot",
+        "chart",
+        "graph",
+        "data",
+        "dataset",
+        "column",
+        "columns",
+        "row",
+        "rows",
+        "value",
+        "values",
+        "using",
+        "use",
+        "from",
+        "that",
+        "this",
+        "it",
+        "all",
+    }
+)
+
+
+def _lexical_tokens(text: str) -> list[str]:
+    return [
+        token for token in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{1,}", str(text).lower()) if token not in LEXICAL_STOPWORDS
+    ]
+
+
+def _bm25_scores(query_tokens: set[str], candidates: list[str]) -> list[float]:
+    """Corpus-relative BM25 scores, normalized to [0, 1] for lexical retrieval."""
+    token_rows = [_lexical_tokens(text) for text in candidates]
+    if not query_tokens or not token_rows:
+        return [0.0] * len(candidates)
+    document_frequencies = Counter(token for row in token_rows for token in set(row))
+    average_length = sum(map(len, token_rows)) / len(token_rows) or 1.0
+    k1, b = 1.5, 0.75
+    scores: list[float] = []
+    for row in token_rows:
+        frequencies = Counter(row)
+        length_norm = k1 * (1.0 - b + b * len(row) / average_length)
+        score = 0.0
+        maximum_score = 0.0
+        for token in query_tokens:
+            document_frequency = document_frequencies[token]
+            inverse_frequency = math.log1p((len(token_rows) - document_frequency + 0.5) / (document_frequency + 0.5))
+            maximum_score += inverse_frequency * (k1 + 1.0) / (1.0 + length_norm)
+            frequency = frequencies[token]
+            if not frequency:
+                continue
+            score += inverse_frequency * frequency * (k1 + 1.0) / (frequency + length_norm)
+        scores.append(score / maximum_score if maximum_score else 0.0)
+    return scores
+
 
 #: Caps the connection pool of the module-process-lifetime httpx client below.
 #: Left unbounded, a burst of concurrent encode calls (several per question,
@@ -305,7 +396,7 @@ class EmbeddingService:
             model = getattr(self._remote, "model", "unknown")
             return f"remote:{provider}:{model}"
         if self._model is not None:
-            return f"local:{settings.EMBEDDING_MODEL}"
+            return f"local:{self.model_name}"
         return "hash:384"
 
     @property
@@ -388,12 +479,14 @@ class EmbeddingService:
         otherwise every encode on a machine with no such model pays a discovery
         round-trip, several times per question.
         """
-        if self._forced_fallback or not settings.EMBEDDINGS_REMOTE_ENABLED:
+        if self._forced_fallback:
             return None
         if self._remote is not None:
             cached_provider = getattr(self._remote, "provider", None)
             if cached_provider:
                 cached_url = settings.provider_root_url(cached_provider)
+                if is_remote_destination(cached_provider, cached_url) and not settings.EMBEDDINGS_REMOTE_ENABLED:
+                    return None
                 if not allows_provider(settings.data_mode, cached_provider, base_url=cached_url):
                     return None
             return self._remote
@@ -405,6 +498,8 @@ class EmbeddingService:
                 cached_provider = getattr(self._remote, "provider", None)
                 if cached_provider:
                     cached_url = settings.provider_root_url(cached_provider)
+                    if is_remote_destination(cached_provider, cached_url) and not settings.EMBEDDINGS_REMOTE_ENABLED:
+                        return None
                     if not allows_provider(settings.data_mode, cached_provider, base_url=cached_url):
                         return None
                 return self._remote
@@ -412,6 +507,9 @@ class EmbeddingService:
 
             provider = settings.resolve_provider(settings.EMBEDDING_PROVIDER or None)
             base_url = settings.provider_root_url(provider)
+            if is_remote_destination(provider, base_url) and not settings.EMBEDDINGS_REMOTE_ENABLED:
+                self._remote_checked = False
+                return None
             if not allows_provider(settings.data_mode, provider, base_url=base_url):
                 # Embeddings are a role like any other, and text sent to be
                 # embedded is data. Degrade to the hashing encoder rather than
@@ -422,7 +520,7 @@ class EmbeddingService:
                     provider=provider,
                     data_mode=settings.data_mode,
                 )
-                self._note_remote_failure()
+                self._remote_checked = False
                 return None
 
             model = settings.EMBEDDING_REMOTE_MODEL.strip() or self._discover_model(provider)
@@ -599,7 +697,14 @@ class EmbeddingService:
         """
         if not candidates:
             return []
+        # Encoding first is what loads the encoder; asking `is_semantic` before
+        # that would answer "no" for a process whose first call is this one.
         query_vec = self.encode(query)
+        if not self.is_semantic:
+            scores = _bm25_scores(set(_lexical_tokens(query)), [text for text, _ in candidates])
+            ranked = [(score, index) for index, score in enumerate(scores)]
+            ranked.sort(key=lambda item: item[0], reverse=True)
+            return ranked
         width = query_vec.size
         active_encoder = self.encoder_id
 
