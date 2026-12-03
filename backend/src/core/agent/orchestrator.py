@@ -2875,6 +2875,14 @@ class AnalysisOrchestrator:
         state.phase = Phase.ANSWERING
         await emit(emitter, EventType.STATUS, content="Writing the answer", phase=Phase.ANSWERING.value)
 
+        if self._terminal_status(state) == "failed" and not self._any_code_ran_ok(state):
+            # Nothing was computed, so there is nothing for a model to narrate.
+            # Asked to anyway, a small one reports figures and "code executed
+            # successfully" for code that never ran.
+            state.answer = self._failure_answer(state)
+            await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
+            return
+
         handle = session.active_handle
         self._sync_plan_hypotheses(state)
         confidence_state = state.analysis.confidence or {}
@@ -3090,6 +3098,21 @@ class AnalysisOrchestrator:
         """
         code_steps = [step for step in state.investigation.steps if step.kind == ActionKind.CODE]
         return bool(code_steps) and code_steps[-1].ok
+
+    @staticmethod
+    def _any_code_ran_ok(state: RunState) -> bool:
+        return any(step.ok for step in state.investigation.steps if step.kind is ActionKind.CODE)
+
+    @staticmethod
+    def _failure_answer(state: RunState) -> str:
+        """What a turn that computed nothing says, without asking a model."""
+        lines = [line.strip() for line in (state.error or state.output or "").splitlines() if line.strip()]
+        reason = lines[-1][:300] if lines else "No code was produced."
+        return (
+            "I could not complete this analysis, so there are no results to report.\n\n"
+            f"Last error: `{reason.replace('`', chr(39))}`\n\n"
+            "Try asking again, narrow the question, or switch to a more capable model."
+        )
 
     @staticmethod
     def _terminal_status(state: RunState) -> str:

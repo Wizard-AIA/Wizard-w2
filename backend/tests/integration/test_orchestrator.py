@@ -570,3 +570,22 @@ async def test_unset_provider_leaves_the_default_in_charge(loaded_session: Sessi
 
     assert stub.calls
     assert all(call["provider"] is None for call in stub.calls)
+
+
+async def test_a_turn_whose_code_never_ran_reports_failure_without_asking_a_model(
+    loaded_session: Session, stub_llm
+) -> None:
+    """Seen live with a 1.7B model: every attempt was refused, then the model narrated invented figures."""
+    failing = "```python\nprint(df['ALWAYS_MISSING'])\n```"
+    invented = "There are 12 test orders and 88 completed ones. The code executed successfully."
+    stub_llm(["1. Try\n2. Again", failing, failing, failing, failing, failing, invented])
+    collector = EventCollector()
+
+    result = await orchestrator.run(
+        session=loaded_session, instruction="count the test orders", mode="fast", emitter=collector
+    )
+
+    assert result.status == "failed"
+    assert "no results to report" in result.answer
+    assert "ALWAYS_MISSING" in result.answer
+    assert "88" not in result.answer

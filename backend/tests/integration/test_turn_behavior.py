@@ -218,7 +218,7 @@ async def test_exhausted_guard_corrections_end_failed_with_one_terminal_frame(
     result, collector = await turn(loaded_session, "calculate the total of column A", mode="fast")
 
     assert result.status == "failed"
-    assert len(stub.prompts) == 4  # initial generation, two corrections, answer
+    assert len(stub.prompts) == 3  # initial generation and two corrections; nothing to narrate
     assert len(collector.of_type(EventType.FINAL)) == 1
     assert len([event for event in collector.events if event.type in {EventType.FINAL, EventType.ERROR}]) == 1
     assert collector.of_type(EventType.FINAL)[0].data["status"] == "failed"
