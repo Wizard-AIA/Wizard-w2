@@ -59,7 +59,6 @@ from src.core.agent import export
 from src.core.agent.actions import ActionKind, Decision, Investigation, Step, parse_decision
 from src.core.agent.consent import ConsentRequest, consent_broker
 from src.core.agent.conversation import (
-    FALLBACK_REPLY,
     NEEDS_DATA_REPLY,
     EscalationGate,
     create_conversation_prompt,
@@ -125,6 +124,7 @@ from src.core.skills import promotion
 from src.core.skills.registry import skill_registry
 from src.core.tools import packages, runtime as runtime_backend
 from src.core.tools.evaluator import Evaluator
+from src.providers import is_cloud
 from src.utils.errors import safe_error_message
 from src.utils.logging import logger
 
@@ -877,16 +877,7 @@ class AnalysisOrchestrator:
             return self._result(state, "failed")
         except LLMUnavailableError as exc:
             err_msg = str(exc)
-            if any(
-                k in err_msg.lower()
-                for k in ("quota", "rate limit", "authentication", "api key", "not found", "switch to")
-            ):
-                message = err_msg
-            else:
-                message = (
-                    f"Could not reach the language model: {err_msg}. "
-                    "Check that the provider is running and that a model is installed."
-                )
+            message = self._unavailable_message(session, err_msg)
             logger.error("Run aborted, LLM unavailable", error=err_msg)
             await emit(emitter, EventType.ERROR, content=message, code="llm_unavailable")
             state.answer = message
@@ -898,6 +889,23 @@ class AnalysisOrchestrator:
             await emit(emitter, EventType.ERROR, content=message, code="internal")
             state.answer = f"The analysis failed unexpectedly: {message}"
             return self._result(state, "failed")
+
+    @staticmethod
+    def _unavailable_message(session: Session, error: str) -> str:
+        """What the user is told when a model call fails.
+
+        "Check that a model is installed" is advice for a server on this machine.
+        A hosted provider's own message (busy, quota, key) already says what to do.
+        """
+        providers = (session.models.manager_provider, session.models.worker_provider)
+        hosted = any(is_cloud(settings.resolve_provider(provider)) for provider in providers)
+        explained = ("quota", "rate limit", "authentication", "api key", "not found", "switch to", "empty response")
+        if hosted or any(phrase in error.lower() for phrase in explained):
+            return error
+        return (
+            f"Could not reach the language model: {error.rstrip('.')}. "
+            "Check that the provider is running and that a model is installed."
+        )
 
     # ------------------------------------------------------------------ #
     # Conversation: one reply, no tools
@@ -968,31 +976,22 @@ class AnalysisOrchestrator:
         async def on_delta(delta: str) -> None:
             await emit_pieces(splitter.feed(delta))
 
-        try:
-            await llm_provider.stream_to(
-                prompt,
-                on_delta=on_delta,
-                role=LLMRole.MANAGER,
-                model=self._manager_model(state, session),
-                temperature=session.models.temperature,
-                provider=session.models.manager_provider,
-                max_tokens=self._budget(state, session, "converse", prompt, LLMRole.MANAGER),
-                data_mode=session.data_mode,
-                session_id=session.id,
-            )
-            await emit_pieces(splitter.flush())
-            tail = gate.flush()
-            if tail:
-                chunks.append(tail)
-                await emit(emitter, EventType.CONTENT_DELTA, content=tail)
-        except LLMUnavailableError:
-            # A greeting should not become an error because the model is down.
-            chunks = []
-            gate.escalated = False
-            fallback = NEEDS_DATA_REPLY if route.needs_data else FALLBACK_REPLY
-            chunks.append(fallback)
-            await emit(emitter, EventType.CONTENT_DELTA, content=fallback)
-
+        await llm_provider.stream_to(
+            prompt,
+            on_delta=on_delta,
+            role=LLMRole.MANAGER,
+            model=self._manager_model(state, session),
+            temperature=session.models.temperature,
+            provider=session.models.manager_provider,
+            max_tokens=self._budget(state, session, "converse", prompt, LLMRole.MANAGER),
+            data_mode=session.data_mode,
+            session_id=session.id,
+        )
+        await emit_pieces(splitter.flush())
+        tail = gate.flush()
+        if tail:
+            chunks.append(tail)
+            await emit(emitter, EventType.CONTENT_DELTA, content=tail)
         if gate.escalated:
             if session.has_data:
                 return False
@@ -1001,8 +1000,7 @@ class AnalysisOrchestrator:
 
         state.answer = "".join(chunks).strip()
         if not state.answer:
-            state.answer = NEEDS_DATA_REPLY if route.needs_data else FALLBACK_REPLY
-            await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
+            raise LLMUnavailableError("The language model returned an empty response.")
 
         await self._finalize_conversation(state, session, emitter)
         return True

@@ -679,6 +679,15 @@ def _named(message: str, name: str) -> bool:
     aliases = {"".join(parts)}
     if len(parts) > 1 and len(parts[0]) >= 3 and parts[0] not in _GENERIC_NAME_PARTS:
         aliases.add(parts[0])
+    # Compound schema names often include a domain prefix or qualifier that
+    # users omit (`customer_segment` -> "segments", `annual_contract_value`
+    # -> "contract value"). Match meaningful suffixes while keeping generic
+    # one-word fields such as `value` from grounding arbitrary prose.
+    aliases.update(
+        "".join(parts[start:])
+        for start in range(1, len(parts))
+        if len("".join(parts[start:])) >= 3 and (len(parts[start:]) > 1 or parts[start] not in _GENERIC_NAME_PARTS)
+    )
     query = [_stem_token(token) for token in _TOKEN.findall(message.lower())]
     return any(
         "".join(query[start:end]) in aliases

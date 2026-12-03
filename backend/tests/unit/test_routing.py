@@ -186,6 +186,30 @@ def test_simple_computation_skips_the_planner_and_verification(message: str) -> 
     assert route.budget_mode("auto") == "fast"
 
 
+@pytest.mark.parametrize(
+    ("value_column", "segment_column"),
+    [
+        ("acv", "segment"),
+        ("acv", "customer_segment"),
+        ("annual_contract_value", "segment"),
+        ("annual_contract_value", "customer_segment"),
+        ("contract_value", "segment"),
+        ("contract_value", "customer_segment"),
+    ],
+)
+def test_average_contract_value_across_segments_routes_to_analysis(value_column: str, segment_column: str) -> None:
+    context = TurnContext(has_dataset=True, columns=(value_column, segment_column))
+    message = "Compare average contract value ACV across segments."
+
+    signals = extract_signals(message, context)
+    route = route_turn(message, context)
+
+    assert signals.data_refs >= 1
+    assert "aggregate" in signals.operations
+    assert "compare" in signals.heavy
+    assert route.workflow is Workflow.AGENTIC
+
+
 ACCOUNT_DATA = TurnContext(
     has_dataset=True,
     columns=("account_id", "segment", "signup_date", "acv", "subscription_status", "channel", "converted"),

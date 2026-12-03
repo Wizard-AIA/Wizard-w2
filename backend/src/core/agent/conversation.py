@@ -23,9 +23,6 @@ if TYPE_CHECKING:
     from src.core.session import Session
 
 
-#: Shown when the model is unreachable. A greeting should not become an error.
-FALLBACK_REPLY = "I'm here. Ask me a question about your data, or upload a file to get started."
-
 #: Said when a request needs a dataset and none is loaded. A normal reply, not an error.
 NEEDS_DATA_REPLY = (
     "I need a dataset for that. Upload a CSV, Excel or Parquet file (or connect a database), "

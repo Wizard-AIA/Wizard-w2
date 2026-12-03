@@ -79,6 +79,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- A chat reply whose model call failed (data-mode violation, bad key, quota, unreachable provider) answered with a canned greeting and reported success. It now fails with the reason, and a hosted provider's error is no longer followed by advice to install a model.
+- Comparisons naming only the end of a compound column ("contract value" for `annual_contract_value`, "segments" for `customer_segment`) were treated as small talk.
 - The code prompt recommended duckdb, scikit-learn and statsmodels even on an install without them, so generated code failed on import. The advice is now conditional on what is installed, and mixed-format date columns have explicit parsing guidance.
 - AI cleaning on upload could only be requested through the API. The web UI has an "Also clean with AI" switch, off by default.
 - **An uploaded glossary was ignored unless the model thought to look it up.** Reference documents small enough to include whole now reach the planner and the code writer, inside the same untrusted-content boundary. With several tables loaded, the prompt lists them and their shared key columns, and the code writer is told to state the date range it used, treat an unfinished period as incomplete, and caveat the largest of many gaps.

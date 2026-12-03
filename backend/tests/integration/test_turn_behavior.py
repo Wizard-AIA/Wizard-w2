@@ -122,21 +122,44 @@ async def test_a_conversational_reply_is_persisted_but_never_learned_from(loaded
     assert loaded_session.last_task_digest() is None, "a greeting is not a task for a follow-up to refer to"
 
 
-async def test_the_model_being_down_does_not_turn_a_greeting_into_an_error(
-    loaded_session: Session, monkeypatch
+@pytest.mark.parametrize(
+    ("error", "code", "visible_reason"),
+    [
+        ("unavailable", "llm_unavailable", "nothing is listening"),
+        ("authentication", "llm_unavailable", "authentication failed"),
+        ("quota", "llm_unavailable", "quota exceeded"),
+        ("data_mode", "data_mode", "Cloud model forbidden by local-only mode"),
+        ("empty", "llm_unavailable", "empty response"),
+    ],
+)
+async def test_conversation_model_failures_emit_one_failed_terminal_error(
+    loaded_session: Session, monkeypatch, error: str, code: str, visible_reason: str
 ) -> None:
-    from src.core.llm.provider import LLMUnavailableError
+    from src.core.llm.provider import DataModeViolation, LLMUnavailableError
 
     class Dead:
         async def stream_to(self, *args, **kwargs):
+            if error == "authentication":
+                raise LLMUnavailableError("Authentication failed: invalid API key")
+            if error == "quota":
+                raise LLMUnavailableError("Quota exceeded for selected model")
+            if error == "data_mode":
+                raise DataModeViolation("Cloud model forbidden by local-only mode")
+            if error == "empty":
+                return None
             raise LLMUnavailableError("nothing is listening")
 
     monkeypatch.setattr("src.core.agent.orchestrator.llm_provider", Dead())
     result, collector = await turn(loaded_session, "hi")
 
-    assert result.status == "completed"
-    assert result.answer
-    assert not collector.of_type(EventType.ERROR)
+    assert result.status == "failed"
+    assert visible_reason.casefold() in result.answer.casefold()
+    errors = collector.of_type(EventType.ERROR)
+    assert len(errors) == 1
+    assert errors[0].data["code"] == code
+    assert visible_reason.casefold() in errors[0].data["content"].casefold()
+    assert not collector.of_type(EventType.FINAL)
+    assert len([event for event in collector.events if event.type in {EventType.FINAL, EventType.ERROR}]) == 1
 
 
 async def test_chatting_before_uploading_anything_works(session: Session, llm) -> None:
@@ -640,3 +663,15 @@ async def test_a_cancelled_turn_still_writes_its_trace(loaded_session: Session, 
         await task
 
     assert [trace["termination_reason"] for trace in traces] == ["cancelled"]
+
+
+def test_a_hosted_providers_error_is_not_answered_with_install_advice(loaded_session: Session) -> None:
+    from src.core.agent.orchestrator import orchestrator
+
+    busy = "gemini is temporarily unavailable; try again shortly."
+    loaded_session.models.manager_provider = "gemini"
+    assert orchestrator._unavailable_message(loaded_session, busy) == busy
+
+    loaded_session.models.manager_provider = loaded_session.models.worker_provider = "ollama"
+    message = orchestrator._unavailable_message(loaded_session, "connection refused.")
+    assert message.startswith("Could not reach the language model: connection refused. Check")

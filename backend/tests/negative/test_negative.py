@@ -250,18 +250,32 @@ def test_model_selection_rejects_out_of_range_temperature(client: TestClient) ->
 # --------------------------------------------------------------------------- #
 # Orchestrator degradation
 # --------------------------------------------------------------------------- #
-async def test_run_without_a_dataset_is_a_reply_not_a_crash(session: Session) -> None:
-    """No dataset is a conversation about what is missing (v1.0.14), not an error.
-
-    The model is unreachable here, so this also covers the fallback: the user is
-    still told what to do.
-    """
+async def test_run_without_a_dataset_is_a_reply_not_a_crash(session: Session, stub_llm) -> None:
+    """No dataset is a conversation about what is missing (v1.0.14), not an error."""
+    stub_llm(["Upload a dataset and I will analyse it."])
     collector = EventCollector()
     result = await orchestrator.run(session=session, instruction="analyse", mode="fast", emitter=collector)
     assert result.status == "completed"
     assert result.route["workflow"] == "converse" and result.route["needs_data"] is True
     assert "dataset" in result.answer.lower()
     assert not collector.of_type(EventType.ERROR)
+
+
+async def test_an_unreachable_model_in_conversation_is_a_failure_with_the_reason(session: Session, monkeypatch) -> None:
+    """A canned greeting used to hide a bad key or a stopped server behind "completed"."""
+    from src.core.llm.provider import LLMUnavailableError
+
+    async def unreachable(*args, **kwargs):
+        raise LLMUnavailableError("All connection attempts failed")
+
+    monkeypatch.setattr("src.core.agent.orchestrator.llm_provider.stream_to", unreachable)
+    collector = EventCollector()
+
+    result = await orchestrator.run(session=session, instruction="hello", mode="fast", emitter=collector)
+
+    assert result.status == "failed"
+    assert "All connection attempts failed" in result.answer
+    assert len(collector.of_type(EventType.ERROR)) == 1 and not collector.of_type(EventType.FINAL)
 
 
 async def test_resuming_an_approved_plan_without_a_dataset_still_fails_cleanly(session: Session) -> None:

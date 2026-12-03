@@ -33,6 +33,12 @@ message ──► route_turn(message, session facts, mode)      pure, no model c
 Every turn ends in exactly one terminal frame: `final`, `error`, a plan-gate
 `approval_required` without an `id`, or `cancelled`.
 
+Conversation model failures end the turn with an `error` frame and status
+`failed`, using the same data-mode and model-unavailable messages as analysis.
+They are not replaced with a successful canned reply. An empty model response is
+also an error; the missing-dataset reply remains a normal conversation response
+when no dataset is loaded.
+
 | Message | Route | Model calls |
 |---|---|---|
 | `hi`, `thanks`, `what can you do?` | converse | 1 (two if it turns out to need the data) |
@@ -56,8 +62,10 @@ whether it addresses Wizard's last answer, whether it asks for a plan. Each is a
 weighted fact; none is a verdict.
 
 Schema references are normalized across identifier boundaries and common word
-forms: `account_id` can match “accounts”, and `signup_date` can match “signed
-up”. Aggregate evidence includes counts, percentages, rates, shares, proportions
+forms: `account_id` can match “accounts”, `signup_date` can match “signed up”,
+and meaningful suffixes such as `customer_segment` can match “segments”. Generic
+single words such as `value` do not ground prose on their own. Aggregate
+evidence includes counts, percentages, rates, shares, proportions
 and fractions; a share/proportion/fraction signal is data evidence only when its
 object matches the loaded schema. Calendar month expressions such as “in
 September” count as filters. This grounding keeps a general-knowledge question

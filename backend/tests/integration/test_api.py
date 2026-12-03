@@ -406,8 +406,9 @@ def test_report_accepts_a_mode_and_rejects_an_unknown_one(client: TestClient) ->
 # --------------------------------------------------------------------------- #
 # Chat validation
 # --------------------------------------------------------------------------- #
-def test_chat_works_before_a_dataset_is_loaded(client: TestClient) -> None:
+def test_chat_works_before_a_dataset_is_loaded(client: TestClient, stub_llm) -> None:
     """v1.0.14: a greeting needs no data. The reply says what is missing when it matters."""
+    stub_llm(["Hello. Upload a file to get started."])
     response = client.post("/api/chat", json={"message": "hello"})
     assert response.status_code == 200
     body = response.json()

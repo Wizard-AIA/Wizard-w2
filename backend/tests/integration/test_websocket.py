@@ -91,8 +91,9 @@ def test_ping_is_answered(client: TestClient) -> None:
 
 
 @pytest.mark.usefixtures("real_routing")
-def test_message_without_a_dataset_is_answered_in_conversation(client: TestClient) -> None:
+def test_message_without_a_dataset_is_answered_in_conversation(client: TestClient, stub_llm) -> None:
     """v1.0.14: no dataset is something to explain, not an error frame."""
+    stub_llm(["Upload a file first and I will analyse it."])
     with client.websocket_connect("/ws/chat") as websocket:
         websocket.receive_json()
         websocket.send_json({"type": "message", "content": "analyse this", "mode": "fast"})
