@@ -180,8 +180,9 @@ class SubagentManager:
                 plan = llm_provider.resident_plan(provider_name)
                 if plan is not None and not plan.co_resident:
                     return 1
-        except Exception:
-            pass
+        except Exception as exc:
+            # Fall back to the caller's requested concurrency when local-provider inspection fails.
+            logger.debug("Could not inspect resident model concurrency; using requested bound", error=str(exc))
         return requested
 
     def register(

@@ -225,8 +225,14 @@ class ExecutionDAG:
             node = candidate.nodes.get(node_id)
             if node is not None and node.status == NodeStatus.PENDING:
                 node.status = NodeStatus.SKIPPED
+        existing_conditions = {(e.source_id, e.target_id): e.condition for e in self.edges if e.condition is not None}
+        for edge in candidate.edges:
+            if edge.condition is None and (edge.source_id, edge.target_id) in existing_conditions:
+                edge.condition = existing_conditions[(edge.source_id, edge.target_id)]
         self.nodes = candidate.nodes
         self.edges = candidate.edges
+        self._adjacency_list = candidate._adjacency_list
+        self._in_degree = candidate._in_degree
 
     def is_finished(self) -> bool:
         terminal = {NodeStatus.COMPLETED, NodeStatus.FAILED, NodeStatus.SKIPPED}

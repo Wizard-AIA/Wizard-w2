@@ -462,10 +462,8 @@ class Session:
         self._subagent_ids.add(child_id)
         return child_id
 
-    def subagent(self, branch: str) -> Any:
+    def subagent(self, branch: str) -> SubagentSession:
         """Returns an isolated child session proxy scoped under this parent."""
-        from src.core.agent.orchestrator import SubagentSession
-
         return SubagentSession(self, self.spawn_subagent_id(branch))
 
     async def prepare_subagent_workspace(self, child_id: str) -> None:
@@ -788,6 +786,29 @@ class Session:
             self.datasets.clear()
             self.documents.clear()
             self.active_dataset = None
+
+
+class SubagentSession:
+    """A thin structural proxy wrapping a parent ``Session`` for isolated branch execution.
+
+    Overrides ``.id``, ``.executor``, ``.task``, and ``.workspace`` so each child
+    branch tracks its own usage bucket, interpreter process, and workspace directory,
+    while forwarding datasets, permissions, models, and data-mode policy to its parent.
+    """
+
+    def __init__(self, parent: Session, child_id: str):
+        self._parent = parent
+        self.id = child_id
+        self.executor = CodeExecutor(child_id)
+        self.task = TaskState()
+
+    @property
+    def workspace(self) -> Path:
+        return runtime_backend.workspace_for(self.id)
+
+    def __getattr__(self, name: str) -> Any:
+        # `.permissions` forwards here too so sibling branches share grants.
+        return getattr(self._parent, name)
 
 
 class SessionManager:

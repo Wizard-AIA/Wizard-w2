@@ -94,7 +94,7 @@ from src.core.analysis.state import AnalyticalState
 from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
 from src.core.data_mode import should_redact, tool_allowed, tool_refusal
-from src.core.execution import CodeExecutor, ExecutionResult
+from src.core.execution import ExecutionResult
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
@@ -320,47 +320,6 @@ class SubagentResult:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
 
 
-class SubagentSession:
-    """A thin proxy that lets a subagent reuse `_act_code`/`_generate`/`_execute`
-    unmodified.
-
-    Wraps the parent `Session`. `.id` and `.executor` are overridden so every
-    LLM call and every execution a subagent makes is scoped to its own
-    composite id -- which is also how its usage-ledger cost and its guard/
-    workspace roots end up in their own bucket, for free, with zero changes to
-    `usage.py` or `execution.py`. `.workspace` is overridden too: `_execute`
-    deletes and (re)writes `plot.html` under `session.workspace`, and two
-    branches sharing the parent's workspace would race on that file.
-    Everything else -- `.df`, `.tables`, `.permissions`, `.data_mode`,
-    `.models`, `.catalog`, `.has_documents`, `.search_documents` -- forwards to
-    the parent unmodified: a subagent investigates the same data under the
-    same policy and the same permission grants, it just runs in its own
-    process.
-    """
-
-    def __init__(self, parent: Session, child_id: str):
-        from src.core.session import TaskState
-
-        self._parent = parent
-        self.id = child_id
-        self.executor = CodeExecutor(child_id)
-        self.task = TaskState()
-
-    @property
-    def workspace(self):
-        return runtime_backend.workspace_for(self.id)
-
-    def __getattr__(self, name: str) -> Any:
-        # `.permissions` forwards here too, by design -- a subagent asks
-        # under the same grants as its parent. That means concurrent
-        # branches share one `PermissionState` and can both reach
-        # `consent_broker.ask` for the same subject before either calls
-        # `permissions.grant`, producing two prompts for one thing. Known
-        # and accepted for this milestone rather than a bug to chase if a
-        # duplicate prompt shows up under `parallel`.
-        return getattr(self._parent, name)
-
-
 class AnalysisOrchestrator:
     """Drives one analysis turn for one session."""
 
@@ -441,25 +400,13 @@ class AnalysisOrchestrator:
 
     @staticmethod
     def _redact_for(session: Session, role: str) -> bool:
-        """Whether the prompt for ``role`` must be stripped of real values.
+        """Whether schema/history/vision prompts for ``role`` must strip sample values.
 
-        Asked per role rather than once per turn: under hybrid the manager may be
-        on a cloud provider while the worker is local, and only the cloud-bound
-        prompt should lose its sample rows.
+        Checked per role and across all loaded datasets so a multi-table turn
+        cannot leak values from another sensitive table, while honoring remote
+        URL endpoints configured for Ollama or OpenAI-compatible providers.
         """
-        provider = settings.resolve_provider(session.models.provider_for(role))
-        # The active dataset, so a table marked more sensitive than the session
-        # default is treated that way rather than averaged with the others.
-        handle = session.active_handle
-        return should_redact(
-            session.data_mode,
-            session.data_policy,
-            provider,
-            dataset=session.active_dataset,
-            # So a policy set once on a connection covers every table imported
-            # from it, including ones imported after the decision was made.
-            origin=handle.origin if handle else "",
-        )
+        return AnalysisOrchestrator._session_requires_redaction(session, session.models.provider_for(role))
 
     async def _budget_for(self, session: Session, mode: str, manager_model: str | None = None) -> TierBudget:
         """Sizes this turn to the model actually behind the manager role.
@@ -2077,7 +2024,7 @@ class AnalysisOrchestrator:
         # thread instead of serialising every branch's disk I/O onto whichever
         # coroutine minted the ids first.
         await session.prepare_subagent_workspace(child_id)
-        child_session = SubagentSession(session, child_id)
+        child_session = session.subagent(child_id)
         child_state = RunState(instruction=goal, mode="auto", can_prompt=parent_state.can_prompt)
         branch_emitter = BranchEmitter(emitter, branch)
         decision = Decision(kind=ActionKind.CODE, goal=goal)
@@ -2545,10 +2492,7 @@ class AnalysisOrchestrator:
             status, detail = cached
         else:
             try:
-                prompt_output = state.output
-                if self._session_requires_redaction(session, session.models.worker_provider):
-                    prompt_output = "[REDACTED under hybrid schema_only policy]"
-                verification_prompt = create_verification_prompt(state.instruction, state.code, prompt_output)
+                verification_prompt = create_verification_prompt(state.instruction, state.code, state.output)
                 raw = await llm_provider.acomplete(
                     verification_prompt,
                     role=LLMRole.WORKER,
@@ -2884,18 +2828,12 @@ class AnalysisOrchestrator:
                 state.investigation.note_assumption(note)
                 await emit(emitter, EventType.ASSUMPTION, text=note, kind="dataset")
 
-        answer_output = state.output
-        answer_findings = state.investigation.findings
-        if self._session_requires_redaction(session, session.models.manager_provider):
-            answer_output = "[REDACTED under hybrid schema_only policy]"
-            answer_findings = ["Findings withheld from remote manager prompt under hybrid schema_only policy."]
-
         prompt = create_answer_prompt(
             state.instruction,
             state.code or "# No code was needed: this was answered from the dataset's schema and profile.",
-            answer_output,
+            state.output,
             state.plan,
-            findings=answer_findings,
+            findings=state.investigation.findings,
             assumptions=state.investigation.assumptions,
             verification=state.verification,
             critic_findings=[

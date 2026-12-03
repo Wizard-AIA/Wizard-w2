@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.api.api import app
@@ -262,3 +263,64 @@ def test_sql_blocks_duckdb_file_readers_and_fts_trajectories_rebuilds() -> None:
     with db_mgr._read() as conn:
         cols = [row["name"] for row in conn.execute("PRAGMA table_info(fts_trajectories)").fetchall()]
     assert cols == ["instruction", "failed_code", "corrected_code"]
+
+
+def test_sqlite_recursive_cte_authorized_in_fallback(monkeypatch) -> None:
+    import builtins
+
+    import pandas as pd
+
+    from src.core.tools import sql_tool
+
+    real_import = builtins.__import__
+
+    def _no_duckdb(name, *args, **kwargs):
+        if name == "duckdb":
+            raise ImportError("duckdb disabled for sqlite fallback test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_duckdb)
+    frame, engine = sql_tool._execute_local_tables(
+        {"df": pd.DataFrame({"id": [1]})},
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3) SELECT x FROM n",
+        limit=10,
+    )
+    assert engine == "sqlite"
+    assert frame["x"].tolist() == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_answer_preserves_computed_evidence_under_remote_schema_only(monkeypatch) -> None:
+    import pandas as pd
+
+    from src.core.agent.orchestrator import RunState, orchestrator
+
+    sess = session_manager.create()
+    try:
+        sess.data_mode = "hybrid"
+        sess.data_policy.schema_only = True
+        sess.models.manager_provider = "openai"
+        sess.add_dataset("sales.csv", pd.DataFrame({"region": ["North", "South"], "revenue": [100, 200]}))
+
+        captured: list[str] = []
+
+        async def _fake_stream_to(prompt, *, on_delta, **_kwargs):
+            captured.append(prompt)
+            await on_delta("Total revenue is 300.")
+            return "Total revenue is 300."
+
+        monkeypatch.setattr("src.core.agent.orchestrator.llm_provider.stream_to", _fake_stream_to)
+
+        state = RunState(instruction="What is total revenue?")
+        state.code = "print(df['revenue'].sum())"
+        state.output = "total_revenue = 300"
+        state.investigation.note_finding("total_revenue = 300")
+        budget = sess.models and orchestrator._redact_for(sess, "manager")
+        assert budget is True
+
+        await orchestrator._answer(state, sess, None)
+        assert captured
+        assert "total_revenue = 300" in captured[0]
+        assert state.answer == "Total revenue is 300."
+    finally:
+        session_manager.drop(sess.id)

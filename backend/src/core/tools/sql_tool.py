@@ -88,7 +88,8 @@ def validate_read_only_sql(query: str) -> str:
         if any(parsed[0].find_all(*forbidden_nodes)):
             raise ReadOnlySQLError("Nested write or command expressions are not permitted.")
     except ImportError:
-        pass
+        # sqlglot is an optional dependency; regex, keyword, and authorizer checks still enforce read-only SQL.
+        logger.debug("sqlglot not installed; relying on regex and authorizer SQL validation.")
 
     return cleaned
 
@@ -101,6 +102,9 @@ def _bounded_query(query: str, limit: int) -> str:
 
 def _sqlite_read_only_authorizer(action: int, *_args: Any) -> int:
     allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
+    recursive_action = getattr(sqlite3, "SQLITE_RECURSIVE", None)
+    if recursive_action is not None:
+        allowed.add(recursive_action)
     return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
 
 
@@ -137,7 +141,8 @@ def _execute_local_tables(
                 timer.cancel()
             con.close()
     except ImportError:
-        pass
+        # DuckDB is optional; fall back to the authorizer-restricted in-memory SQLite connection below.
+        logger.debug("duckdb not installed; falling back to restricted sqlite SQL execution.")
 
     con = sqlite3.connect(":memory:")
     timer = threading.Timer(timeout_s, con.interrupt) if timeout_s > 0 else None

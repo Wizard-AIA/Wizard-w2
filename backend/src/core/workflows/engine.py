@@ -567,16 +567,68 @@ class WorkflowEngine:
 
         instruction = str(node.payload.get("instruction") or run.goal)
         mode = str(node.payload.get("mode") or "auto")
+        approved_plan = str(node.payload["approved_plan"]) if node.payload.get("approved_plan") else None
+        approved_search = str(node.payload["approved_search"]) if node.payload.get("approved_search") else None
+
+        prior = node.result if isinstance(node.result, dict) and node.result.get("_pause_workflow") else None
+        if prior is not None:
+            category = str(prior.get("category") or "tool_use")
+            subject = str(prior.get("subject") or f"analysis_approval:{node.id}")
+            tool = str(prior.get("tool") or "execute_plan")
+            search_query = str(prior.get("query") or "")
+            pending_plan = prior.get("pending_plan") or approved_plan or session.task.pending_plan
+
+            if tool == "web_search":
+                approved = (
+                    session.permissions.granted("network", search_query)
+                    or session.permissions.granted(category, subject)
+                    or session.permissions.ruling_for("network") == "allow"
+                )
+                if not approved:
+                    return prior
+                if search_query:
+                    session.permissions.grant("network", search_query)
+                approved_search = search_query or None
+                approved_plan = None
+            else:
+                approved = (
+                    session.permissions.granted(category, subject)
+                    or session.permissions.ruling_for(category) == "allow"
+                    or bool(node.payload.get("approved_plan"))
+                )
+                if not approved:
+                    return prior
+                if not pending_plan:
+                    raise RuntimeError(f"Approved analyze node '{node.id}' has no pending plan to resume.")
+                approved_plan = str(pending_plan)
+                if session.task.pending_plan == approved_plan:
+                    session.task.pending_plan = None
+                mode = "auto" if mode == "planning" else mode
+
         collector = EventCollector()
-        res = await orchestrator.run(session=session, instruction=instruction, mode=mode, emitter=collector)
+        res = await orchestrator.run(
+            session=session,
+            instruction=instruction,
+            mode=mode,
+            emitter=collector,
+            approved_plan=approved_plan,
+            approved_search=approved_search,
+        )
         if res.status in {"error", "failed"}:
             raise RuntimeError(res.answer or f"Analysis ended with status={res.status}")
         if res.status == "awaiting_approval":
+            pending = dict(res.pending_approval or {})
+            tool = str(pending.get("tool") or "execute_plan")
+            subject = f"analysis_approval:{node.id}"
+            category = "network" if tool == "web_search" else "tool_use"
             return {
                 "_pause_workflow": True,
-                "category": "tool_use",
-                "subject": f"analysis_approval:{node.id}",
-                "detail": res.answer or "Approval required to continue analysis.",
+                "category": category,
+                "subject": subject,
+                "tool": tool,
+                "query": str(pending.get("query") or ""),
+                "pending_plan": str(pending.get("plan") or res.plan or ""),
+                "detail": res.answer or str(pending.get("prompt") or "Approval required to continue analysis."),
             }
         subagent_manager.mailbox.post(
             session.id,

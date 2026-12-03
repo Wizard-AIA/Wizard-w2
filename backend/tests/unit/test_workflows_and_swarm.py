@@ -134,6 +134,97 @@ async def test_subagent_manager_budget_and_mailbox() -> None:
         session_manager.drop(sess.id)
 
 
+def test_dag_apply_patch_updates_adjacency_and_toposort() -> None:
+    dag = ExecutionDAG()
+    dag.add_node(DAGNode(id="a", name="A", action="code"))
+    dag.add_node(DAGNode(id="b", name="B", action="code"))
+    dag.add_edge("a", "b")
+
+    dag.apply_patch(
+        add_nodes=[DAGNode(id="c", name="C", action="synthesize")],
+        add_edges=[("b", "c", None)],
+    )
+    assert [n.id for n in dag.topological_sort()] == ["a", "b", "c"]
+    with pytest.raises(ValueError, match="cycle"):
+        dag.add_edge("c", "a")
+
+
+@pytest.mark.asyncio
+async def test_workflow_analyze_resumes_paused_plan_with_approval(monkeypatch) -> None:
+    from src.core.agent.orchestrator import RunResult, orchestrator
+
+    sess = session_manager.create()
+    try:
+        calls: list[dict[str, object]] = []
+
+        async def _fake_run(
+            *, session, instruction, mode="auto", emitter=None, approved_plan=None, approved_search=None, **_kwargs
+        ):
+            calls.append(
+                {
+                    "instruction": instruction,
+                    "mode": mode,
+                    "approved_plan": approved_plan,
+                    "approved_search": approved_search,
+                }
+            )
+            if approved_plan is None:
+                return RunResult(
+                    answer="Review the plan and confirm to run it.",
+                    code="",
+                    thought="",
+                    plan="1. Compute totals by region",
+                    image=None,
+                    status="awaiting_approval",
+                    pending_approval={"tool": "execute_plan", "plan": "1. Compute totals by region"},
+                )
+            return RunResult(
+                answer="North total is 250.",
+                code="print(250)",
+                thought="",
+                plan=approved_plan,
+                image=None,
+                status="completed",
+                iterations=1,
+            )
+
+        monkeypatch.setattr(orchestrator, "run", _fake_run)
+
+        dag = ExecutionDAG()
+        dag.add_node(
+            DAGNode(
+                id="analyze_1",
+                name="Analyze",
+                action="analyze",
+                payload={"instruction": "Compute totals", "mode": "planning"},
+            )
+        )
+        run = workflow_engine.create_run(sess, name="Plan Resume WF", goal="Compute totals", dag=dag)
+
+        paused = await workflow_engine.execute_run(run.id, sess)
+        assert paused.status == WorkflowStatus.PAUSED
+        assert paused.dag.nodes["analyze_1"].status == NodeStatus.PAUSED
+        assert paused.dag.nodes["analyze_1"].result["pending_plan"] == "1. Compute totals by region"
+        assert len(calls) == 1
+
+        # Resuming before granting consent keeps the node paused without regenerating the plan.
+        still_paused = await workflow_engine.execute_run(run.id, sess)
+        assert still_paused.status == WorkflowStatus.PAUSED
+        assert still_paused.dag.nodes["analyze_1"].status == NodeStatus.PAUSED
+        assert len(calls) == 1
+
+        # Granting approval resumes execution using the persisted approved plan and auto mode.
+        sess.permissions.grant("tool_use", "analysis_approval:analyze_1")
+        completed = await workflow_engine.execute_run(run.id, sess)
+        assert completed.status == WorkflowStatus.COMPLETED
+        assert completed.dag.nodes["analyze_1"].status == NodeStatus.COMPLETED
+        assert len(calls) == 2
+        assert calls[1]["approved_plan"] == "1. Compute totals by region"
+        assert calls[1]["mode"] == "auto"
+    finally:
+        session_manager.drop(sess.id)
+
+
 def test_read_only_sql_validation_and_execution() -> None:
     for bad in (
         "",
