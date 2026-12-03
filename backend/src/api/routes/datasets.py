@@ -96,6 +96,10 @@ async def upload_dataset(
                 df, catalog, cleaning_summary = await asyncio.to_thread(
                     science_agent.clean_dataset, df, session, filename
                 )
+                # Every "did not happen" outcome starts this way. A warning is
+                # what the user is shown; the summary field is not.
+                if cleaning_summary.startswith("Automatic cleaning"):
+                    warnings.append(cleaning_summary)
             except Exception as exc:
                 logger.warning("Cleaning stage failed", error=str(exc))
                 warnings.append("Automatic cleaning failed; the raw data was kept.")

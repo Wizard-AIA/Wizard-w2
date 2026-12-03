@@ -56,6 +56,8 @@ export function ModelPicker() {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<ModelListResponse | null>(null)
   const [loading, setLoading] = useState(false)
+  // Why the server refused the last choice. Without it a click did nothing.
+  const [refusal, setRefusal] = useState<string | null>(null)
   const [activeRole, setActiveRole] = useState<"manager" | "worker">("manager")
   // `null` means "whatever the server says this role is using". It only becomes
   // a concrete id once the user browses to another provider, so opening the menu
@@ -77,6 +79,11 @@ export function ModelPicker() {
   useEffect(() => {
     if (open && !data) void load()
   }, [open, data, load])
+
+  // A refusal belongs to the click that caused it, not to the next time the menu opens.
+  useEffect(() => {
+    if (!open) setRefusal(null)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -104,17 +111,25 @@ export function ModelPicker() {
     // Always send the provider alongside the name: the model list on screen may
     // belong to a different backend than the one this role is currently on, and
     // a name without a provider would be sent to the wrong daemon.
-    await api.selectModels({ [activeRole]: name, [`${activeRole}_provider`]: shownProvider })
+    setRefusal(null)
+    try {
+      await api.selectModels({ [activeRole]: name, [`${activeRole}_provider`]: shownProvider })
+    } catch (caught) {
+      setRefusal(caught instanceof Error ? caught.message : "Could not select that model.")
+      return
+    }
     setBrowsing(null)
     await load(false, shownProvider)
   }
 
   const showProvider = async (provider: ProviderId) => {
+    setRefusal(null)
     setBrowsing(provider)
     await load(false, provider)
   }
 
   const switchRole = (role: "manager" | "worker") => {
+    setRefusal(null)
     setActiveRole(role)
     // Drop the browse override so the new role opens on its own provider.
     setBrowsing(null)
@@ -165,7 +180,10 @@ export function ModelPicker() {
             ))}
             <button
               type="button"
-              onClick={() => void load(true, shownProvider)}
+              onClick={() => {
+                setRefusal(null)
+                void load(true, shownProvider)
+              }}
               aria-label="Refresh model list"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted"
             >
@@ -200,13 +218,18 @@ export function ModelPicker() {
             </div>
           )}
 
+          {/* Outside the scrolling list: a refusal has to be seen from wherever the click was. */}
+          {(refusal ?? data?.error) && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 border-b border-border px-3 py-2.5 text-[12px] leading-relaxed text-warning"
+            >
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{refusal ?? data?.error}</span>
+            </div>
+          )}
+
           <div className="max-h-72 overflow-y-auto p-1.5">
-            {data?.error && (
-              <div className="flex items-start gap-2 px-2 py-3 text-[12px] leading-relaxed text-warning">
-                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{data.error}</span>
-              </div>
-            )}
 
             {!loading && data && data.models.length === 0 && !data.error && (
               <p className="px-2 py-3 text-xs text-muted-foreground">

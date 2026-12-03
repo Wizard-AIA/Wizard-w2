@@ -29,6 +29,8 @@ interface WorkspaceContextValue {
   config: ServerConfig | null
   uploading: boolean
   uploadError: string | null
+  /** What the last upload did differently from what was asked, in the server's words. */
+  uploadWarnings: string[]
   aiCleaningEnabled: boolean
   setAiCleaningEnabled: (enabled: boolean) => void
 
@@ -62,6 +64,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<ServerConfig | null>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadWarnings, setUploadWarnings] = useState<string[]>([])
   const [aiCleaningEnabled, setAiCleaningEnabledState] = useState(false)
 
   const [panelOpen, setPanelOpen] = useState(false)
@@ -136,8 +139,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     async (file: File, clean = false) => {
       setUploading(true)
       setUploadError(null)
+      setUploadWarnings([])
       try {
-        await api.upload(file, shouldCleanDataset(clean, aiCleaningEnabled))
+        const uploaded = await api.upload(file, shouldCleanDataset(clean, aiCleaningEnabled))
+        setUploadWarnings(uploaded.warnings ?? [])
         await refreshSession()
         setPanelTab("data")
         setPanelOpen(true)
@@ -174,6 +179,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const newChat = useCallback(async () => {
     playSound("click")
     chat.clear()
+    setUploadWarnings([])
     setChartVersion(0)
     setChartImage(null)
     setPanelOpen(false)
@@ -205,6 +211,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       config,
       uploading,
       uploadError,
+      uploadWarnings,
       aiCleaningEnabled,
       setAiCleaningEnabled,
       panelOpen,
@@ -230,6 +237,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       config,
       uploading,
       uploadError,
+      uploadWarnings,
       aiCleaningEnabled,
       setAiCleaningEnabled,
       panelOpen,

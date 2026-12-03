@@ -55,6 +55,7 @@ export function ChatShell() {
     activeSummary,
     uploading,
     uploadError,
+    uploadWarnings,
     panelOpen,
     setPanelOpen,
     panelTab,
@@ -214,6 +215,20 @@ export function ChatShell() {
               <div className="mx-4 mt-3 flex items-start gap-2.5 rounded-xl border border-destructive/25 bg-destructive/8 p-3.5 text-sm text-destructive">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{uploadError}</span>
+              </div>
+            )}
+
+            {uploadWarnings.length > 0 && (
+              <div
+                role="status"
+                className="mx-4 mt-3 flex items-start gap-2.5 rounded-xl border border-border bg-muted p-3.5 text-sm text-warning"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <ul className="space-y-1">
+                  {uploadWarnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
               </div>
             )}
           </div>

@@ -106,7 +106,7 @@ from src.core.infra.session_bus import session_bus
 from src.core.ingest.documents import select_small_documents
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
 from src.core.llm.generation import resolve_generation
-from src.core.llm.provider import DataModeViolation, LLMProvider, LLMUnavailableError
+from src.core.llm.provider import CHOOSE_ANOTHER, DataModeViolation, LLMProvider, LLMUnavailableError
 from src.core.llm.reasoning import ReasoningStream, split_reasoning, strip_reasoning
 from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.llm.usage import SessionUsage, usage_ledger
@@ -544,6 +544,19 @@ class AnalysisOrchestrator:
             record("approved")
             return True
 
+    def _manager_name(self, state: RunState, session: Session) -> str:
+        model = self._manager_model(state, session)
+        return f"'{model}'" if model else "in the manager role"
+
+    async def _report_model_failure(
+        self, state: RunState, emitter: Emitter | None, skipped: str, error: Exception | str
+    ) -> None:
+        """A failed model call is never silent: what was skipped, which model, why."""
+        note = f"{skipped} {error}"
+        if note not in state.warnings:
+            state.warnings.append(note)
+            await emit(emitter, EventType.WARNING, content=note)
+
     async def _refuse(self, state: RunState, emitter: Emitter | None, reason: str) -> None:
         state.warnings.append(reason)
         await emit(emitter, EventType.WARNING, content=reason)
@@ -935,7 +948,7 @@ class AnalysisOrchestrator:
         """
         providers = (session.models.manager_provider, session.models.worker_provider)
         hosted = any(is_cloud(settings.resolve_provider(provider)) for provider in providers)
-        explained = ("quota", "rate limit", "authentication", "api key", "not found", "switch to", "empty response")
+        explained = ("quota", "rate limit", "authentication", "api key", "not found", "pick another", "empty response")
         if hosted or any(phrase in error.lower() for phrase in explained):
             return error
         return (
@@ -1022,7 +1035,6 @@ class AnalysisOrchestrator:
             max_tokens=self._budget(state, session, "converse", prompt, LLMRole.MANAGER),
             data_mode=session.data_mode,
             session_id=session.id,
-            allow_fallback=not session.models.manager,
         )
         await emit_pieces(splitter.flush())
         tail = gate.flush()
@@ -1037,7 +1049,10 @@ class AnalysisOrchestrator:
 
         state.answer = "".join(chunks).strip()
         if not state.answer:
-            raise LLMUnavailableError("The language model returned an empty response.")
+            raise LLMUnavailableError(
+                f"The model {self._manager_name(state, session)} returned an empty response. "
+                f"Try again, or {CHOOSE_ANOTHER}."
+            )
 
         await self._finalize_conversation(state, session, emitter)
         return True
@@ -1349,7 +1364,6 @@ class AnalysisOrchestrator:
             max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
             data_mode=session.data_mode,
             session_id=session.id,
-            allow_fallback=not session.models.manager,
         )
         await emit_chunks(splitter.flush())
         return "".join(buffer)
@@ -1582,11 +1596,13 @@ class AnalysisOrchestrator:
                 max_tokens=self._budget(state, session, "decision", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
-                allow_fallback=not session.models.manager,
             )
-        except LLMUnavailableError:
+        except LLMUnavailableError as exc:
             # Losing the manager mid-run should not lose the work already done.
             logger.warning("Manager unavailable mid-loop; answering with what is known")
+            await self._report_model_failure(
+                state, emitter, "The next step could not be decided, so the investigation stopped early.", exc
+            )
             return Decision(kind=ActionKind.ANSWER, goal="Report what has been established.", inferred=True)
 
         # Parsed from the visible text only. A chain of thought names every
@@ -1873,9 +1889,9 @@ class AnalysisOrchestrator:
                 max_tokens=self._budget(state, session, "plan", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
-                allow_fallback=not session.models.manager,
             )
-        except LLMUnavailableError:
+        except LLMUnavailableError as exc:
+            await self._report_model_failure(state, emitter, "The plan could not be revised.", exc)
             return
 
         # The revised plan replaces `state.plan`, which every later prompt
@@ -2514,7 +2530,6 @@ class AnalysisOrchestrator:
             max_tokens=self._budget(state, session, "code", prompt, LLMRole.WORKER),
             data_mode=session.data_mode,
             session_id=session.id,
-            allow_fallback=not session.models.worker,
         )
         state.code = restore_placeholders(self._extract_code(raw), placeholders)
         if not state.code and settings.resolve_provider(session.models.worker_provider) in LOCAL_PROVIDERS:
@@ -2531,7 +2546,6 @@ class AnalysisOrchestrator:
                 max_tokens=self._budget(state, session, "code", nudge, LLMRole.WORKER),
                 data_mode=session.data_mode,
                 session_id=session.id,
-                allow_fallback=not session.models.worker,
             )
             state.code = restore_placeholders(self._extract_code(raw), placeholders)
 
@@ -2704,9 +2718,9 @@ class AnalysisOrchestrator:
                     max_tokens=self._budget(state, session, "code", verification_prompt, LLMRole.WORKER),
                     data_mode=session.data_mode,
                     session_id=session.id,
-                    allow_fallback=not session.models.worker,
                 )
-            except LLMUnavailableError:
+            except LLMUnavailableError as exc:
+                await self._report_model_failure(state, emitter, "The result was not independently verified.", exc)
                 await emit(emitter, EventType.STEP_END, id="verify", ok=False, duration_ms=state.elapsed_ms)
                 return
 
@@ -2966,7 +2980,7 @@ class AnalysisOrchestrator:
                 # policy keeps off a cloud model, so it is not sent.
                 logger.debug("Vision description skipped by the data policy")
             else:
-                tasks.append(asyncio.ensure_future(self._describe_plot(state, session)))
+                tasks.append(asyncio.ensure_future(self._describe_plot(state, session, emitter)))
 
         try:
             outcomes = await asyncio.wait_for(
@@ -2994,7 +3008,7 @@ class AnalysisOrchestrator:
 
         await emit(emitter, EventType.STEP_END, id="review", ok=True, duration_ms=state.elapsed_ms)
 
-    async def _describe_plot(self, state: RunState, session: Session) -> str:
+    async def _describe_plot(self, state: RunState, session: Session, emitter: Emitter | None) -> str:
         model = session.models.vision
         provider = session.models.vision_provider
         budget = resolve_generation("review", provider=provider, model=model).config.max_output_tokens
@@ -3009,7 +3023,8 @@ class AnalysisOrchestrator:
                 max_tokens=budget,
             )
         except Exception as exc:
-            logger.debug("Vision description unavailable", error=str(exc))
+            logger.warning("Vision description unavailable", error=str(exc))
+            await self._report_model_failure(state, emitter, "The chart was not described.", exc)
             return ""
 
     # ------------------------------------------------------------------ #
@@ -3129,12 +3144,11 @@ class AnalysisOrchestrator:
                 max_tokens=self._budget(state, session, "answer", prompt, LLMRole.MANAGER),
                 data_mode=session.data_mode,
                 session_id=session.id,
-                allow_fallback=not session.models.manager,
             )
             await emit_chunks(splitter.flush())
             await emit_answer(restorer.flush())
             state.answer = "".join(chunks).strip()
-        except LLMUnavailableError:
+        except LLMUnavailableError as exc:
             # Falling back to raw output is strictly better than failing the turn.
             state.answer_degraded = True
             already = "".join(chunks).strip()
@@ -3146,14 +3160,17 @@ class AnalysisOrchestrator:
             else:
                 state.answer = state.output or "The analysis completed, but the summary model was unavailable."
                 await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
-            note = "The answer summary model was unavailable, so raw analysis output is shown."
-            state.warnings.append(note)
-            await emit(emitter, EventType.WARNING, content=note)
+            await self._report_model_failure(
+                state, emitter, "The answer could not be written, so raw analysis output is shown.", exc
+            )
 
         if not state.answer:
             state.answer_degraded = True
             state.answer = state.output or "The analysis completed but produced no output."
-            note = "The summary model returned an empty answer, so raw analysis output is shown."
+            note = (
+                f"The model {self._manager_name(state, session)} returned an empty answer, so raw analysis output "
+                f"is shown. Try again, or {CHOOSE_ANOTHER}."
+            )
             state.warnings.append(note)
             await emit(emitter, EventType.WARNING, content=note)
             await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)

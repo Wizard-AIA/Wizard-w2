@@ -10,7 +10,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import JSONResponse
 
-from src.api.deps import get_credential_store, get_session, require_api_key
+from src.api.deps import get_credential_store, get_session, require_api_key, require_idle_session
 from src.api.schemas import (
     DataModeRequest,
     DataModeResponse,
@@ -993,7 +993,7 @@ async def delete_model(model: str, provider: str | None = None, confirm: str | N
 
 
 @router.post("/api/models", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
-async def select_models(selection: ModelSelection, session: Session = Depends(get_session)) -> SessionResponse:
+async def select_models(selection: ModelSelection, session: Session = Depends(require_idle_session)) -> SessionResponse:
     """Sets this session's preferred models. Unspecified fields keep their value."""
     # Refused here rather than at run time: a 409 naming the mode is actionable,
     # a failed question three clicks later is not.
@@ -1027,4 +1027,6 @@ async def select_models(selection: ModelSelection, session: Session = Depends(ge
 
     # Clients are keyed by spec, so a changed temperature must not reuse a warm client.
     llm_provider.clear_cache()
+    # The user's pick has to outlive a restart or an eviction, not wait for a turn to save it.
+    session.sync_persisted_state(status="active")
     return SessionResponse(**session.describe())

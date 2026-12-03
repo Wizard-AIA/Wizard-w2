@@ -752,108 +752,61 @@ def test_global_model_pins_only_apply_to_their_configured_provider(monkeypatch: 
     assert provider.default_model_for(LLMRole.WORKER, "ollama") != "gemini-2.5-flash"
 
 
-async def test_unpinned_overload_cools_down_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unpinned 503/504 puts the model on cooldown and retries the next suggested model."""
-    from types import SimpleNamespace
-
+@pytest.mark.parametrize("method", ["complete", "acomplete", "astream", "stream_to"])
+@pytest.mark.parametrize("failure", ["Error code: 503 - UNAVAILABLE", "Error code: 429 - quota exceeded"])
+async def test_a_failing_model_is_never_swapped_for_another(
+    monkeypatch: pytest.MonkeyPatch, failure: str, method: str
+) -> None:
+    """The user picks models: a busy or exhausted one reports itself and stays chosen."""
     from src.core.llm.registry import ModelInfo
-    from src.core.llm.router import TaskTier
 
     monkeypatch.setattr(settings, "API_PROVIDER", "gemini")
     monkeypatch.setattr(settings, "MODEL_NAME", "")
     monkeypatch.setattr(settings, "DATA_MODE", "cloud-ok")
-
-    def fake_list_models(self, provider: str | None = None, *, refresh: bool = False):
-        del provider, refresh
-        return [ModelInfo(name="gemini-3-flash-preview"), ModelInfo(name="gemini-2.5-flash")]
-
-    monkeypatch.setattr(ModelRegistry, "list_models", fake_list_models)
     monkeypatch.setattr(
         ModelRegistry,
-        "suggest",
-        lambda self, provider=None, *, exclude=frozenset(): {
-            "manager": next((m for m in ("gemini-3-flash-preview", "gemini-2.5-flash") if m not in exclude), None),
-            "worker": next((m for m in ("gemini-3-flash-preview", "gemini-2.5-flash") if m not in exclude), None),
-            "vision": "gemini-2.5-flash",
-        },
+        "list_models",
+        lambda self, force=False, provider=None: [ModelInfo(name=n) for n in ("gemini-2.5-flash", "gemini-3.5-flash")],
     )
-
     calls: list[str] = []
 
-    class _FakeClient:
-        def __init__(self, model: str):
+    class _Failing:
+        def __init__(self, model: str) -> None:
             self.model = model
 
-        async def ainvoke(self, prompt: str):
-            del prompt
+        def invoke(self, prompt: str):
             calls.append(self.model)
-            if self.model == "gemini-3-flash-preview":
-                raise RuntimeError("Error code: 503 - {'error': {'status': 'UNAVAILABLE'}}")
-            return SimpleNamespace(content="fallback ok", usage_metadata=None, response_metadata=None)
+            raise RuntimeError(failure)
 
-    provider = LLMProvider()
-    monkeypatch.setattr(provider, "get_client", lambda spec: _FakeClient(spec.model))
-
-    answer = await provider.acomplete("hi", role=LLMRole.MANAGER, provider="gemini", data_mode="cloud-ok")
-    assert answer == "fallback ok"
-    assert calls == ["gemini-3-flash-preview", "gemini-2.5-flash"]
-
-    # Subsequent model_for_task avoids the cooled-down model.
-    assert provider.model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT, provider="gemini") == "gemini-2.5-flash"
-
-    # Explicit pins must not swap behind the user's back.
-    with pytest.raises(LLMUnavailableError, match="gemini-2.5-flash"):
-        await provider.acomplete(
-            "hi", role=LLMRole.MANAGER, model="gemini-3-flash-preview", provider="gemini", data_mode="cloud-ok"
-        )
-
-
-async def test_failed_fallback_model_is_also_cooled_down(monkeypatch: pytest.MonkeyPatch) -> None:
-    """If the fallback itself returns 503/504, both failing models enter cooldown."""
-    from src.core.llm.registry import ModelInfo
-
-    monkeypatch.setattr(settings, "API_PROVIDER", "gemini")
-    monkeypatch.setattr(settings, "MODEL_NAME", "")
-    monkeypatch.setattr(settings, "DATA_MODE", "cloud-ok")
-
-    def fake_list_models(self, provider: str | None = None, *, refresh: bool = False):
-        del provider, refresh
-        return [
-            ModelInfo(name="gemini-3-flash-preview"),
-            ModelInfo(name="gemini-2.5-flash"),
-            ModelInfo(name="gemini-3.1-flash-lite-preview"),
-        ]
-
-    monkeypatch.setattr(ModelRegistry, "list_models", fake_list_models)
-    monkeypatch.setattr(
-        ModelRegistry,
-        "suggest",
-        lambda self, provider=None, *, exclude=frozenset(): {
-            "manager": next(
-                (
-                    m
-                    for m in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.1-flash-lite-preview")
-                    if m not in exclude
-                ),
-                None,
-            ),
-            "worker": "gemini-2.5-flash",
-            "vision": "gemini-2.5-flash",
-        },
-    )
-
-    class _Always503:
         async def ainvoke(self, prompt: str):
-            del prompt
-            raise RuntimeError("Error code: 503 - UNAVAILABLE")
+            return self.invoke(prompt)
+
+        async def astream(self, prompt: str):
+            self.invoke(prompt)
+            yield ""
 
     provider = LLMProvider()
-    monkeypatch.setattr(provider, "get_client", lambda spec: _Always503())
+    monkeypatch.setattr(provider, "get_client", lambda spec: _Failing(spec.model))
+    chosen = provider.default_model_for(LLMRole.MANAGER, "gemini")
+    ask = {"role": LLMRole.MANAGER, "provider": "gemini", "data_mode": "cloud-ok"}
 
-    with pytest.raises(LLMUnavailableError):
-        await provider.acomplete("hi", role=LLMRole.MANAGER, provider="gemini", data_mode="cloud-ok")
+    async def call() -> None:
+        if method == "complete":
+            provider.complete("hi", **ask)
+        elif method == "acomplete":
+            await provider.acomplete("hi", **ask)
+        elif method == "astream":
+            async for _ in provider.astream("hi", **ask):
+                pass
+        else:
+            await provider.stream_to("hi", **ask)
 
-    assert provider.default_model_for(LLMRole.MANAGER, "gemini") == "gemini-3.1-flash-lite-preview"
+    for _ in range(2):
+        with pytest.raises(LLMUnavailableError, match="on the Models page"):
+            await call()
+
+    assert calls == [chosen, chosen]
+    assert provider.default_model_for(LLMRole.MANAGER, "gemini") == chosen
 
 
 async def test_a_busy_local_server_does_not_load_a_second_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -877,4 +830,3 @@ async def test_a_busy_local_server_does_not_load_a_second_model(monkeypatch: pyt
         await provider.acomplete("hi", role=LLMRole.MANAGER, provider="ollama", data_mode="local-only")
 
     assert calls == ["qwen3:4b"]
-    assert provider._cooled_down("ollama") == frozenset()

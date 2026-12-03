@@ -154,7 +154,7 @@ class ScientificAgent:
             )
         except Exception as exc:
             logger.warning("Cleaning skipped, model unavailable", error=str(exc))
-            return df, catalog, "Automatic cleaning was skipped because the model was unavailable."
+            return df, catalog, f"Automatic cleaning was skipped. {exc}"
 
         code = orchestrator._extract_code(response)
         if not code or code.strip() in {"pass", ""}:

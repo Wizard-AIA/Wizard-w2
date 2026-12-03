@@ -522,15 +522,11 @@ class ModelRegistry:
         return self._forced_think[key]
 
     # ------------------------------------------------------------------ #
-    def suggest(
-        self, provider: str | None = None, *, exclude: set[str] | frozenset[str] = frozenset()
-    ) -> dict[str, str | None]:
+    def suggest(self, provider: str | None = None) -> dict[str, str | None]:
         """Picks a reasonable default per role from what is installed."""
         name = settings.resolve_provider(provider)
         models = self.list_models(provider=name)
-        names = [m.name for m in models if m.name not in exclude]
-        if not names:
-            names = [m.name for m in models]
+        names = [m.name for m in models]
 
         preferred_defaults: dict[str, dict[str, list[str]]] = {
             "gemini": {
@@ -573,7 +569,7 @@ class ModelRegistry:
 
         def first_with(capability: str) -> str | None:
             for model in models:
-                if model.name in names and capability in model.capabilities:
+                if capability in model.capabilities:
                     return model.name
             return None
 

@@ -99,7 +99,14 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 - Switching to local-only now moves each role to a local provider that has models, and the model list shows what each role will really use instead of the previous cloud model names.
 - A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
 - A busy local model server (503) no longer makes Wizard switch to, and load, a second local model.
-- Unpinned cloud requests that hit 503/504 overload put the failing model on cooldown and fall back to the next suggested sibling (preferring `gemini-2.5-flash` on Gemini); global role pins only bind to their configured provider.
+- Wizard never switches chat models on its own. Every failed model call, including
+  timeouts, the chart description, the statistical caveat and AI cleaning, now names
+  the model and the reason and asks you to pick another. Global role pins only bind
+  to their configured provider.
+- A model pick is saved as soon as it is made, so it survives a restart, and changing
+  models while a question is running is refused instead of mixing two providers.
+- The model picker says why the server refused a choice, and upload warnings (including
+  skipped AI cleaning) are shown instead of discarded.
 - The first code run of every chat was about ten seconds slower under the sandbox:
   each runtime rebuilt matplotlib's font list. It now starts with the backend's copy.
 - Pandas 3 `.describe()` (`numeric_only`) and `to_html()` positional-argument mistakes are surfaced clearly under schema-only redaction, verification prompts receive redacted code and reference documents, and confidence refinement respects the turn deadline.

@@ -22,7 +22,7 @@ from src.config import settings
 from src.core.analysis.validation.semantic import check_chart_legibility
 from src.core.analysis.validation.statistical import check_significance_claims
 from src.core.infra.telemetry import trace_agent
-from src.core.llm import LLMRole, llm_provider, strip_reasoning
+from src.core.llm import LLMRole, LLMUnavailableError, llm_provider, strip_reasoning
 from src.core.llm.generation import resolve_generation
 from src.utils.logging import logger
 
@@ -92,6 +92,8 @@ class SpecialistAgent:
                     session_id=guard.session_id if guard else None,
                 )
             ).strip()
+        except LLMUnavailableError:
+            raise
         except Exception as exc:
             logger.debug("Specialist LLM review skipped", agent=self.name, error=str(exc))
             return ""
@@ -143,15 +145,20 @@ class StatisticianAgent(SpecialistAgent):
         feedback = [finding.message for finding in check_significance_claims(plan, code, result)]
 
         if feedback:
-            tip = await self._ask(
-                "<role>\nYou are a Senior Biostatistician and Quantitative Methodology Reviewer.</role>\n"
-                "<task>\nIn exactly one actionable sentence, state the single most critical statistical caveat, assumption violation, or methodological limitation for this analysis.\n</task>\n"
-                f"<plan>\n{plan[:800]}\n</plan>\n"
-                f"<output>\n{result[:800]}\n</output>",
-                role=LLMRole.MANAGER,
-                models=models,
-                guard=guard,
-            )
+            try:
+                tip = await self._ask(
+                    "<role>\nYou are a Senior Biostatistician and Quantitative Methodology Reviewer.</role>\n"
+                    "<task>\nIn exactly one actionable sentence, state the single most critical statistical caveat, assumption violation, or methodological limitation for this analysis.\n</task>\n"
+                    f"<plan>\n{plan[:800]}\n</plan>\n"
+                    f"<output>\n{result[:800]}\n</output>",
+                    role=LLMRole.MANAGER,
+                    models=models,
+                    guard=guard,
+                )
+            except LLMUnavailableError as exc:
+                # The deterministic findings stand; the missing caveat is said.
+                feedback.append(f"No statistical caveat was written. {exc}")
+                tip = ""
             tip = strip_reasoning(tip)
             if tip and "sound" not in tip.lower():
                 feedback.append(tip)
