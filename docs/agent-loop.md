@@ -108,6 +108,14 @@ orient (plan) → [plan gate] → loop → verify → answer
 - **Permission gate**: **suspends** and resumes in place via `ConsentBroker`.
 - An approved plan skips `_orient` entirely (where the gate lives), so it
   cannot re-fire. It must also not be downgraded to `fast`.
+- Static CodeGuard refusals of generated code (such as a banned import, builtin,
+  or attribute) return as correction errors and are retried within
+  `MAX_CORRECTION_RETRIES`. The corrected program passes through CodeGuard
+  again before execution. Path-only violations remain consent-gated; denied
+  consent and an unavailable required runtime stop the turn without retry.
+- If the turn has an unrecovered block or error and no successful code
+  execution, its terminal `final` frame and `RunResult` carry `status="failed"`.
+  The final frame remains the single terminal frame for REST, SSE, and WS.
 
 ### Actions
 

@@ -164,7 +164,11 @@ orient (plan) → [plan gate] → loop → verify → answer
 - AST-based (not regex). Blocks banned modules, builtins, dunder attrs, `__builtins__`, computed/dunder reflection, literal paths outside writable roots.
 - `CodeGuard.scan(code, extra_roots=...)` — local runtime passes the session directory.
 - Drive-letter paths: `_is_path_allowed` folds backslashes and checks for `X:/` explicitly.
-- Policy violation → stop. Syntax error → retryable (`verdict.syntax_error`).
+- Static CodeGuard rejection of generated code (banned module, builtin, or
+  attribute) → retryable correction, bounded by `MAX_CORRECTION_RETRIES`; the
+  rejected program never executes. Path-only violations use the consent flow,
+  and denied consent or an unavailable required runtime remains a hard stop.
+- Syntax error → retryable (`verdict.syntax_error`).
 - `GuardVerdict.only_paths` — a program mixing path violation with banned import is never offered for consent.
 
 ### Daemon

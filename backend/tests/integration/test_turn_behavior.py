@@ -18,8 +18,9 @@ import pytest
 from stubs import ScriptedLLM
 
 from src.config import settings
+from src.core.agent.actions import ActionKind, Step
 from src.core.agent.events import EventCollector, EventType
-from src.core.agent.orchestrator import orchestrator
+from src.core.agent.orchestrator import RunState, orchestrator
 from src.core.semantic_cache import semantic_cache
 from src.core.session import Session
 from src.utils.logging import logger as orchestrator_logger
@@ -55,6 +56,17 @@ def types_of(collector: EventCollector) -> set[EventType]:
 
 def step_labels(collector: EventCollector) -> list[str]:
     return [event.data.get("label", "") for event in collector.of_type(EventType.STEP_START)]
+
+
+def test_failed_code_step_without_an_error_is_not_reported_as_completed() -> None:
+    state = RunState(instruction="calculate a result")
+    state.investigation.record(
+        Step(index=1, kind=ActionKind.CODE, goal="calculate", observation="install declined", ok=False)
+    )
+
+    assert state.error is None
+    assert state.blocked is False
+    assert orchestrator._terminal_status(state) == "failed"
 
 
 async def turn(session: Session, message: str, mode: str = "auto", **kwargs):
@@ -159,6 +171,85 @@ async def test_one_figure_needs_no_planner_and_no_verification(loaded_session: S
     assert EventType.VERIFICATION not in types_of(collector)
     assert "review" not in step_labels(collector) and "Reviewing results" not in step_labels(collector)
     assert "15" in result.answer
+
+
+@pytest.mark.parametrize(
+    "rejected_code, refused",
+    [
+        ("import os\nprint(os.getcwd())", "os"),
+        ("exit()", "exit"),
+    ],
+)
+async def test_static_guard_refusal_is_corrected_before_execution(
+    loaded_session: Session, llm, monkeypatch, rejected_code: str, refused: str
+) -> None:
+    stub = llm([f"```python\n{rejected_code}\n```", CODE, "The total of A is 15."])
+    runtime_calls = 0
+
+    def get_runtime(*args, **kwargs):
+        nonlocal runtime_calls
+        runtime_calls += 1
+        return None
+
+    monkeypatch.setattr("src.core.execution.runtime_backend.get_runtime", get_runtime)
+    result, collector = await turn(loaded_session, "calculate the total of column A", mode="fast")
+
+    assert result.status == "completed"
+    assert "15" in result.answer
+    assert "print(df['A'].sum())" in result.code
+    assert runtime_calls == 1, "only the corrected program reached runtime lookup"
+    assert "CodeGuard refused" in stub.prompts[1]
+    assert refused in stub.prompts[1]
+    assert "preloaded `df`" in stub.prompts[1] and "`tables[...]`" in stub.prompts[1]
+    assert "format='mixed', errors='coerce'" in stub.prompts[1]
+    assert "try/except ImportError" in stub.prompts[1]
+    assert len(collector.of_type(EventType.FINAL)) == 1
+    assert not collector.of_type(EventType.ERROR)
+
+
+async def test_exhausted_guard_corrections_end_failed_with_one_terminal_frame(
+    loaded_session: Session, llm, monkeypatch
+) -> None:
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "MAX_CORRECTION_RETRIES", 2)
+    rejected = "```python\nimport os\n```"
+    stub = llm([rejected, rejected, rejected, "I could not complete the analysis."])
+    result, collector = await turn(loaded_session, "calculate the total of column A", mode="fast")
+
+    assert result.status == "failed"
+    assert len(stub.prompts) == 4  # initial generation, two corrections, answer
+    assert len(collector.of_type(EventType.FINAL)) == 1
+    assert len([event for event in collector.events if event.type in {EventType.FINAL, EventType.ERROR}]) == 1
+    assert collector.of_type(EventType.FINAL)[0].data["status"] == "failed"
+    assert result.findings == []
+
+
+async def test_path_consent_denial_remains_a_hard_stop(loaded_session: Session, llm) -> None:
+    stub = llm(["```python\ndf.to_csv('/tmp/blocked.csv')\n```"])
+    result, collector = await turn(loaded_session, "calculate the total of column A", mode="fast")
+
+    assert result.status == "failed"
+    assert len(stub.prompts) == 1
+    assert len(collector.of_type(EventType.FINAL)) == 1
+    assert collector.of_type(EventType.FINAL)[0].data["status"] == "failed"
+
+
+async def test_unavailable_required_runtime_remains_a_hard_stop(loaded_session: Session, llm, monkeypatch) -> None:
+    from src.core.tools.daemon import DaemonUnavailableError
+
+    stub = llm([CODE])
+
+    def unavailable(*args, **kwargs):
+        raise DaemonUnavailableError("required runtime is unavailable")
+
+    monkeypatch.setattr("src.core.execution.runtime_backend.get_runtime", unavailable)
+    result, collector = await turn(loaded_session, "calculate the total of column A", mode="fast")
+
+    assert result.status == "failed"
+    assert len(stub.prompts) == 1
+    assert len(collector.of_type(EventType.FINAL)) == 1
+    assert collector.of_type(EventType.FINAL)[0].data["status"] == "failed"
 
 
 async def test_a_chart_request_is_direct(loaded_session: Session, llm) -> None:

@@ -69,6 +69,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **A banned import no longer ends the analysis.** When the safety guard rejects
+  generated code, the model is told why and rewrites it, within the usual retry
+  limit; the rejected program never runs. A turn that produced no successful
+  result now reports `failed` instead of `completed`.
 - **Code runtime failing to start on busy Linux and macOS accounts.** The process
   limit counted every process the user already had; it is now that baseline plus
   `SANDBOX_PIDS_LIMIT`.

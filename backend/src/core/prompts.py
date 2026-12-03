@@ -499,6 +499,8 @@ def create_prompt(
             "4. If a type or float conversion failed, explicitly filter numeric columns (e.g. df.select_dtypes(include='number')) or cast appropriately.\n"
             "5. If an estimator failed on NaNs, drop or impute nulls before fitting.\n"
             "6. If an attribute does not exist on a library object, use the official API (e.g. statsmodels for p-values, sklearn for predictions).\n"
+            "7. For mixed-format date strings, parse with `pd.to_datetime(series, format='mixed', errors='coerce')`.\n"
+            "8. Optional libraries may be unavailable; guard each optional import with `try/except ImportError` and use an available alternative.\n"
             "Emit the complete, corrected Python script in a ```python block. Do not apologize and do not output conversational text.\n"
             "</error_handling>\n"
         )

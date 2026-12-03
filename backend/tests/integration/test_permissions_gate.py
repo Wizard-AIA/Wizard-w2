@@ -94,7 +94,7 @@ async def test_an_install_is_declined_when_nobody_can_be_asked(loaded_session: S
         session=loaded_session, instruction="Calculate a survival curve", mode="fast", emitter=collector
     )
 
-    assert result.status == "completed"
+    assert result.status == "failed"  # no code executed after the install was declined
     assert any("no way to ask" in warning for warning in result.warnings)
 
 
@@ -126,7 +126,7 @@ async def test_a_denied_install_leaves_the_turn_alive(loaded_session: Session, s
         session=loaded_session, instruction="Calculate a survival curve", mode="fast", emitter=EventCollector()
     )
 
-    assert result.status == "completed"
+    assert result.status == "failed"  # the denied step produced no successful execution
     assert any("deny" in warning for warning in result.warnings)
 
 
@@ -210,7 +210,7 @@ async def test_consent_is_asked_for_when_the_transport_can_carry_it(loaded_sessi
     consent_broker.resolve(loaded_session.id, frames[0].data["id"], True)
     result = await task
 
-    assert result.status == "completed"
+    assert result.status == "failed"  # approved installation still produced no successful execution
     assert loaded_session.permissions.granted("library_install", "lifelines")
 
 
@@ -228,7 +228,7 @@ async def test_a_write_outside_the_workspace_is_gated_not_silently_blocked(loade
         session=loaded_session, instruction="Export it", mode="fast", emitter=EventCollector()
     )
 
-    assert result.status == "completed"
+    assert result.status == "failed"  # denied path consent leaves no successful execution
     assert "/etc/wizard-out.csv" not in (result.code or "") or result.warnings
 
 

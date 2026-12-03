@@ -104,6 +104,21 @@ def test_message_without_a_dataset_is_answered_in_conversation(client: TestClien
     assert frames[0]["type"] == "status" and frames[0]["phase"] == "routing"
 
 
+def test_failed_execution_status_survives_websocket_with_one_terminal_frame(
+    client: TestClient, session_with_data: str, stub_llm
+) -> None:
+    stub_llm(["```python\ndf.to_csv('/etc/wizard-out.csv')\n```"])
+
+    with client.websocket_connect(f"/ws/chat?session={session_with_data}") as websocket:
+        websocket.receive_json()  # session announcement
+        websocket.send_json({"type": "message", "content": "export the dataset", "mode": "fast"})
+        frames = collect_until(websocket, {"final", "error", "cancelled"})
+
+    terminal = [frame for frame in frames if frame.get("type") in {"final", "error", "cancelled"}]
+    assert len(terminal) == 1
+    assert terminal[0]["type"] == "final" and terminal[0]["status"] == "failed"
+
+
 def test_a_reaped_session_is_re_announced_rather_than_stranding_the_socket(
     client: TestClient, session_with_data: str
 ) -> None:

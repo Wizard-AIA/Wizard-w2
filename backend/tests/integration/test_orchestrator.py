@@ -342,15 +342,22 @@ async def test_a_turn_reports_what_it_cost(loaded_session: Session, stub_llm) ->
 # Guarding and correction
 # --------------------------------------------------------------------------- #
 async def test_unsafe_code_is_blocked_and_reported(loaded_session: Session, stub_llm) -> None:
-    stub_llm(["1. Do it\n2. Finish", "```python\nimport os\nos.system('id')\n```"])
+    stub_llm(
+        [
+            "1. Do it\n2. Finish",
+            "```python\nimport os\nos.system('id')\n```",
+            "```python\nprint(df['A'].sum())\n```",
+            "The total is 15.",
+        ]
+    )
 
     result = await orchestrator.run(
         session=loaded_session, instruction="list the files", mode="fast", emitter=EventCollector()
     )
 
     assert result.status == "completed"
-    assert "safety guard" in result.answer.lower()
-    assert "os" in result.answer
+    assert "15" in result.answer
+    assert "safety guard" not in result.answer.lower()
 
 
 async def test_runtime_failure_triggers_self_correction(loaded_session: Session, stub_llm) -> None:
@@ -414,7 +421,7 @@ async def test_retries_are_bounded(loaded_session: Session, stub_llm) -> None:
         session=loaded_session, instruction="do the impossible", mode="fast", emitter=EventCollector()
     )
 
-    assert result.status == "completed"  # reported, not hung
+    assert result.status == "failed"  # bounded, reported, and never mislabeled as success
 
 
 # --------------------------------------------------------------------------- #

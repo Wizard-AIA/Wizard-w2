@@ -835,7 +835,7 @@ class AnalysisOrchestrator:
 
             if state.blocked:
                 await self._finalize(state, session, emitter)
-                return self._result(state, "completed")
+                return self._result(state, "failed")
 
             await self._verify(state, session, emitter, budget)
             while self._confidence_requires_more_work(state, budget):
@@ -857,7 +857,7 @@ class AnalysisOrchestrator:
                 )
                 if state.blocked:
                     await self._finalize(state, session, emitter)
-                    return self._result(state, "completed")
+                    return self._result(state, "failed")
                 await self._verify(state, session, emitter, budget)
             await self._review(state, session, emitter)
             if settings.VISION_ENABLED and state.image:
@@ -873,7 +873,7 @@ class AnalysisOrchestrator:
                 )
             await self._answer(state, session, emitter)
             await self._finalize(state, session, emitter)
-            return self._result(state, "completed")
+            return self._result(state, self._terminal_status(state))
 
         except DataModeViolation as exc:
             # A policy decision, not a fault: the user's own words back, with no
@@ -1041,7 +1041,7 @@ class AnalysisOrchestrator:
             message_id=state.message_id,
             analysis={},
             route=state.route.to_dict() if state.route else {},
-            status="completed",
+            status=self._terminal_status(state),
         )
 
     # ------------------------------------------------------------------ #
@@ -2200,6 +2200,18 @@ class AnalysisOrchestrator:
                 if await self._permit_paths(state, session, emitter, result.blocked_paths):
                     result = await self._execute(state, session, emitter)
 
+            if result.static_guard_rejection:
+                # A static refusal describes invalid generated code, not an
+                # ungranted permission. CodeExecutor has stopped the program
+                # before it reaches any runtime, so ask the worker to correct it.
+                result.output = (
+                    f"CodeGuard refused this generated code: {result.blocked_reason}. "
+                    "Remove the refused construct and solve the task with the preloaded `df` "
+                    "and `tables[...]`; do not import or call the refused capability."
+                )
+                result.blocked = False
+                result.retryable_error = True
+
             if result.blocked:
                 state.blocked = True
                 state.output = result.output
@@ -3042,6 +3054,17 @@ class AnalysisOrchestrator:
         code_steps = [step for step in state.investigation.steps if step.kind == ActionKind.CODE]
         return bool(code_steps) and code_steps[-1].ok
 
+    @staticmethod
+    def _terminal_status(state: RunState) -> str:
+        """Whether this turn established a successful execution result."""
+        if state.blocked:
+            return "failed"
+        code_steps = [step for step in state.investigation.steps if step.kind is ActionKind.CODE]
+        successful_code = any(step.ok for step in code_steps)
+        if (state.error or code_steps) and not successful_code:
+            return "failed"
+        return "completed"
+
     async def _finalize(self, state: RunState, session: Session, emitter: Emitter | None):
         """Persists what was learned and emits the terminal event."""
         columns = [str(c) for c in session.df.columns] if session.df is not None else []
@@ -3218,7 +3241,7 @@ class AnalysisOrchestrator:
             message_id=state.message_id,
             analysis=state.analysis.to_dict(),
             route=state.route.to_dict() if state.route else {},
-            status="completed",
+            status=self._terminal_status(state),
         )
 
     @staticmethod

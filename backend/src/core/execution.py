@@ -43,6 +43,10 @@ class ExecutionResult:
     ok: bool = True
     blocked: bool = False
     blocked_reason: str = ""
+    #: True only when CodeGuard refused the generated program itself (for
+    #: example a banned import, builtin, or attribute). The orchestrator may
+    #: ask the worker to correct these; permission and runtime blocks stay hard.
+    static_guard_rejection: bool = False
     #: Populated only when *every* violation was a path outside the writable
     #: roots. That is the one kind of block a user can legitimately lift, so the
     #: paths travel structurally rather than being read back out of the sentence.
@@ -70,6 +74,7 @@ class ExecutionResult:
             "ok": self.ok,
             "blocked": self.blocked,
             "blocked_reason": self.blocked_reason,
+            "static_guard_rejection": self.static_guard_rejection,
             "sandboxed": self.sandboxed,
             "backend": self.backend,
             "isolation": self.isolation,
@@ -179,6 +184,7 @@ class CodeExecutor:
                 blocked=True,
                 blocked_reason=verdict.reason,
                 blocked_paths=list(verdict.paths) if verdict.only_paths else [],
+                static_guard_rejection=not verdict.only_paths,
                 sandboxed=isolation_for(backend) in ("container", "os-sandbox"),
                 backend=backend,
                 isolation=isolation_for(backend),

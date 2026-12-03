@@ -421,6 +421,45 @@ def test_an_analysis_request_without_a_dataset_is_answered_not_refused(client: T
     assert response.json()["route"]["needs_data"] is True
 
 
+def test_chat_reports_failed_when_code_is_blocked_without_a_successful_execution(
+    client: TestClient, simple_df: pd.DataFrame, stub_llm
+) -> None:
+    session_id = upload(client, simple_df)["session_id"]
+    stub_llm(["```python\ndf.to_csv('/etc/wizard-out.csv')\n```"])
+
+    response = client.post(
+        "/api/chat",
+        json={"message": "export the dataset", "mode": "fast"},
+        headers={SESSION_HEADER: session_id},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+
+
+def test_chat_stream_preserves_failed_status_in_one_terminal_frame(
+    client: TestClient, simple_df: pd.DataFrame, stub_llm
+) -> None:
+    session_id = upload(client, simple_df)["session_id"]
+    stub_llm(["```python\ndf.to_csv('/etc/wizard-out.csv')\n```"])
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "export the dataset", "mode": "fast"},
+        headers={SESSION_HEADER: session_id},
+    )
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    terminal = [frame for frame in frames if frame.get("type") in {"final", "error", "cancelled"}]
+
+    assert response.status_code == 200
+    assert len(terminal) == 1
+    assert terminal[0]["type"] == "final" and terminal[0]["status"] == "failed"
+
+
 def test_chat_rejects_an_empty_message(client: TestClient, simple_df: pd.DataFrame) -> None:
     session_id = upload(client, simple_df)["session_id"]
     response = client.post("/api/chat", json={"message": ""}, headers={SESSION_HEADER: session_id})
