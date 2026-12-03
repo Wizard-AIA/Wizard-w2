@@ -101,7 +101,9 @@ def _runtime_confinement(session_id: str, backend: str) -> tuple[bool, str]:
     report = runtime.sandbox_report()
     if not report:
         return False, static_isolation
-    if any((entry or {}).get("enforced") for entry in report.values()):
+    # Every reported containment mechanism must be positively enforced before
+    # reporting full OS sandbox isolation (`partial` stays False).
+    if all((entry or {}).get("enforced") for entry in report.values()):
         return True, "os-sandbox"
     return False, static_isolation
 
@@ -182,7 +184,22 @@ class CodeExecutor:
                 isolation=isolation_for(backend),
             )
 
-        runtime = runtime_backend.get_runtime(self.session_id)
+        from src.core.tools.daemon import DaemonUnavailableError
+
+        try:
+            runtime = runtime_backend.get_runtime(self.session_id)
+        except DaemonUnavailableError as exc:
+            logger.error("Required sandbox runtime unavailable", session=self.session_id, error=str(exc))
+            return ExecutionResult(
+                output=f"Execution blocked: {exc}",
+                code=prepared,
+                ok=False,
+                blocked=True,
+                blocked_reason=str(exc),
+                sandboxed=False,
+                backend=backend,
+                isolation="none",
+            )
         if runtime is not None:
             output, image = runtime.run_code(prepared, on_stdout)
             if len(output) > 50000:

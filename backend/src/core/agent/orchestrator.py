@@ -94,7 +94,7 @@ from src.core.analysis.state import AnalyticalState
 from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
 from src.core.data_mode import should_redact, tool_allowed, tool_refusal
-from src.core.execution import CodeExecutor, ExecutionResult
+from src.core.execution import ExecutionResult
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
 from src.core.llm import LLMRole, TaskTier, llm_provider, model_registry
@@ -320,44 +320,6 @@ class SubagentResult:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
 
 
-class SubagentSession:
-    """A thin proxy that lets a subagent reuse `_act_code`/`_generate`/`_execute`
-    unmodified.
-
-    Wraps the parent `Session`. `.id` and `.executor` are overridden so every
-    LLM call and every execution a subagent makes is scoped to its own
-    composite id -- which is also how its usage-ledger cost and its guard/
-    workspace roots end up in their own bucket, for free, with zero changes to
-    `usage.py` or `execution.py`. `.workspace` is overridden too: `_execute`
-    deletes and (re)writes `plot.html` under `session.workspace`, and two
-    branches sharing the parent's workspace would race on that file.
-    Everything else -- `.df`, `.tables`, `.permissions`, `.data_mode`,
-    `.models`, `.catalog`, `.has_documents`, `.search_documents` -- forwards to
-    the parent unmodified: a subagent investigates the same data under the
-    same policy and the same permission grants, it just runs in its own
-    process.
-    """
-
-    def __init__(self, parent: Session, child_id: str):
-        self._parent = parent
-        self.id = child_id
-        self.executor = CodeExecutor(child_id)
-
-    @property
-    def workspace(self):
-        return runtime_backend.workspace_for(self.id)
-
-    def __getattr__(self, name: str) -> Any:
-        # `.permissions` forwards here too, by design -- a subagent asks
-        # under the same grants as its parent. That means concurrent
-        # branches share one `PermissionState` and can both reach
-        # `consent_broker.ask` for the same subject before either calls
-        # `permissions.grant`, producing two prompts for one thing. Known
-        # and accepted for this milestone rather than a bug to chase if a
-        # duplicate prompt shows up under `parallel`.
-        return getattr(self._parent, name)
-
-
 class AnalysisOrchestrator:
     """Drives one analysis turn for one session."""
 
@@ -387,6 +349,31 @@ class AnalysisOrchestrator:
         return state.manager_model or session.models.manager
 
     @staticmethod
+    def _session_requires_redaction(session: Session, provider: str | None) -> bool:
+        """True when prompts bound for *provider* must omit cell values across all loaded sources."""
+        from src.providers import describe
+
+        resolved = settings.resolve_provider(provider)
+        descriptor = describe(resolved)
+        style = descriptor.api_style if descriptor else "openai"
+        base_url = (
+            settings.provider_root_url(resolved) if style == "ollama" else settings.provider_openai_base_url(resolved)
+        )
+        if not session.datasets:
+            return should_redact(session.data_mode, session.data_policy, resolved, base_url=base_url)
+        return any(
+            should_redact(
+                session.data_mode,
+                session.data_policy,
+                resolved,
+                handle.name,
+                handle.origin,
+                base_url=base_url,
+            )
+            for handle in session.datasets.values()
+        )
+
+    @staticmethod
     def _budget(state: RunState, session: Session, purpose: str, prompt: str, role: LLMRole) -> int:
         """The output allowance for one model call, and the record that it was made.
 
@@ -413,25 +400,13 @@ class AnalysisOrchestrator:
 
     @staticmethod
     def _redact_for(session: Session, role: str) -> bool:
-        """Whether the prompt for ``role`` must be stripped of real values.
+        """Whether schema/history/vision prompts for ``role`` must strip sample values.
 
-        Asked per role rather than once per turn: under hybrid the manager may be
-        on a cloud provider while the worker is local, and only the cloud-bound
-        prompt should lose its sample rows.
+        Checked per role and across all loaded datasets so a multi-table turn
+        cannot leak values from another sensitive table, while honoring remote
+        URL endpoints configured for Ollama or OpenAI-compatible providers.
         """
-        provider = settings.resolve_provider(session.models.provider_for(role))
-        # The active dataset, so a table marked more sensitive than the session
-        # default is treated that way rather than averaged with the others.
-        handle = session.active_handle
-        return should_redact(
-            session.data_mode,
-            session.data_policy,
-            provider,
-            dataset=session.active_dataset,
-            # So a policy set once on a connection covers every table imported
-            # from it, including ones imported after the decision was made.
-            origin=handle.origin if handle else "",
-        )
+        return AnalysisOrchestrator._session_requires_redaction(session, session.models.provider_for(role))
 
     async def _budget_for(self, session: Session, mode: str, manager_model: str | None = None) -> TierBudget:
         """Sizes this turn to the model actually behind the manager role.
@@ -1280,11 +1255,18 @@ class AnalysisOrchestrator:
     # Web search
     # ------------------------------------------------------------------ #
     async def _run_search(self, state: RunState, session: Session, query: str, emitter: Emitter | None):
-        # Re-checked here: the mode can change between the approval and the run.
+        # Re-checked here: the mode or permission profile can change between approval and run.
         if not tool_allowed(session.data_mode, "web_search"):
             refusal = tool_refusal("web_search")
             state.warnings.append(refusal)
             await emit(emitter, EventType.WARNING, content=refusal)
+            return
+        if session.permissions.ruling_for("network") == "deny" and not session.permissions.granted("network", query):
+            refusal = denial_reason("network", query, asked=False)
+            state.warnings.append(refusal)
+            await emit(emitter, EventType.WARNING, content=refusal)
+            return
+        if not await self._permit(state, session, emitter, "network", query, f"Search the web for: {query}"):
             return
 
         state.phase = Phase.SEARCHING
@@ -2042,7 +2024,7 @@ class AnalysisOrchestrator:
         # thread instead of serialising every branch's disk I/O onto whichever
         # coroutine minted the ids first.
         await session.prepare_subagent_workspace(child_id)
-        child_session = SubagentSession(session, child_id)
+        child_session = session.subagent(child_id)
         child_state = RunState(instruction=goal, mode="auto", can_prompt=parent_state.can_prompt)
         branch_emitter = BranchEmitter(emitter, branch)
         decision = Decision(kind=ActionKind.CODE, goal=goal)
@@ -3094,9 +3076,15 @@ class AnalysisOrchestrator:
             await emit(emitter, EventType.ASSUMPTION, text=note, kind="summary")
 
         quality = Evaluator.score_execution(state.output, instruction=state.instruction)
-        if state.code:
-            # Working memory feeds later plans. A schema question or a failed
-            # turn has no solution in it worth carrying into an unrelated task.
+        confidence_verdict = (state.analysis.confidence or {}).get("verdict")
+        if (
+            state.code
+            and not state.blocked
+            and state.grounding.ok
+            and confidence_verdict not in {"cannot_answer", "insufficient_evidence"}
+        ):
+            # Working memory feeds later plans. Unverified, blocked, or failed
+            # turns must not poison future planning context.
             working_memory.add_interaction(
                 instruction=state.instruction,
                 plan=state.plan,

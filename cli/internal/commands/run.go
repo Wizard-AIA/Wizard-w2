@@ -56,8 +56,14 @@ func RunExecute(env *Env, args []string) int {
 			fmt.Fprintf(env.Err, "Could not create session: %v\n", err)
 			return exitcode.Network
 		}
-		if id, ok := created["id"].(string); ok {
+		if id, ok := created["session_id"].(string); ok && id != "" {
 			sid = id
+		} else if id, ok := created["id"].(string); ok && id != "" {
+			sid = id
+		}
+		if sid == "" {
+			fmt.Fprintln(env.Err, "Could not create session: server omitted session_id.")
+			return exitcode.Failure
 		}
 	}
 
@@ -87,25 +93,51 @@ func RunExecute(env *Env, args []string) int {
 		return exitcode.Failure
 	}
 
+	failed, errMsg := executionFailure(result)
 	if *jsonOut {
 		enc := json.NewEncoder(env.Out)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(result)
+		if failed {
+			return exitcode.Failure
+		}
 		return exitcode.OK
 	}
 
 	fmt.Fprintf(env.Out, "Session: %s\n", sid)
 	if *useWorkflow {
 		fmt.Fprintf(env.Out, "Workflow: %v (status=%v)\n", result["id"], result["status"])
-		if errVal := result["error"]; errVal != nil && errVal != "" {
-			fmt.Fprintf(env.Err, "Workflow error: %v\n", errVal)
+		if failed {
+			if errMsg != "" {
+				fmt.Fprintf(env.Err, "Workflow error: %s\n", errMsg)
+			}
 			return exitcode.Failure
 		}
 		return exitcode.OK
 	}
 
 	fmt.Fprintf(env.Out, "Status: %v (iterations=%v)\n\n%v\n", result["status"], result["iterations"], result["response"])
+	if failed {
+		if errMsg != "" {
+			fmt.Fprintf(env.Err, "Execution error: %s\n", errMsg)
+		}
+		return exitcode.Failure
+	}
 	return exitcode.OK
+}
+
+func executionFailure(result map[string]any) (bool, string) {
+	status, _ := result["status"].(string)
+	errVal, _ := result["error"].(string)
+	if errVal != "" {
+		return true, errVal
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "error", "failed", "cancelled":
+		return true, fmt.Sprintf("status=%s", status)
+	default:
+		return false, ""
+	}
 }
 
 func defaultBackendURL() string {

@@ -68,6 +68,7 @@ PROBE_MODULES: tuple[str, ...] = (
 DAEMON_SCRIPT = '''
 import base64
 import builtins
+import hmac
 import io
 import json
 import os
@@ -82,6 +83,8 @@ ALLOW_PIP = %(allow_pip)s
 WORKSPACE = %(workspace)r
 BIND_HOST = %(bind_host)r
 MEM_BYTES = %(mem_bytes)d
+AUTH_TOKEN = %(auth_token)r
+MAX_FRAME_BYTES = 32 * 1024 * 1024
 PROBE_MODULES = %(probe_modules)s
 DISTRIBUTIONS = %(distributions)s
 LIBS_DIR = os.path.join(WORKSPACE, %(libs_dirname)r)
@@ -123,6 +126,8 @@ def read_message(sock):
     if not header:
         return None
     length = struct.unpack(">I", header)[0]
+    if length <= 0 or length > MAX_FRAME_BYTES:
+        return None
     payload = recvall(sock, length)
     if not payload:
         return None
@@ -318,6 +323,13 @@ def run_server(port=%(port)d):
                 conn.close()
                 continue
 
+            if AUTH_TOKEN:
+                supplied = str(payload.get("auth_token") or "")
+                if not hmac.compare_digest(supplied, AUTH_TOKEN):
+                    send_message(conn, {"status": "error", "stderr": "Unauthorized daemon request."})
+                    conn.close()
+                    continue
+
             action = payload.get("action", "execute")
 
             if action == "ping":
@@ -342,7 +354,7 @@ def run_server(port=%(port)d):
             if action == "reset":
                 exec_globals.clear()
                 exec_globals.update(
-                    {"pd": pd, "np": np, "pl": pl, "plt": plt, "sns": sns, "__builtins__": __builtins__}
+                    {"pd": pd, "np": np, "pl": pl, "plt": plt, "sns": sns, "__builtins__": safe_builtins}
                 )
                 load_dataset(exec_globals, pd)
                 send_message(conn, {"status": "success"})
@@ -437,6 +449,7 @@ def render_daemon(
     workspace: str = "/workspace",
     bind_host: str = "0.0.0.0",
     mem_bytes: int = 0,
+    auth_token: str = "",
 ) -> str:
     """Renders the daemon source for one runtime.
 
@@ -467,6 +480,7 @@ def render_daemon(
         "workspace": str(workspace),
         "bind_host": bind_host,
         "mem_bytes": int(mem_bytes),
+        "auth_token": auth_token,
         "probe_modules": json.dumps(list(PROBE_MODULES)),
         "distributions": json.dumps(DISTRIBUTION_NAMES),
         "libs_dirname": LIBS_DIRNAME,
@@ -526,7 +540,11 @@ class DaemonClient:
         sock = socket.create_connection((host, port), timeout=timeout)
         sock.settimeout(timeout)
         try:
-            raw = json.dumps(payload).encode("utf-8")
+            outbound = dict(payload)
+            auth_token = getattr(self, "_auth_token", "")
+            if auth_token:
+                outbound["auth_token"] = auth_token
+            raw = json.dumps(outbound).encode("utf-8")
             sock.sendall(struct.pack(">I", len(raw)) + raw)
 
             stdout_parts: list[str] = []

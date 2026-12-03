@@ -6,7 +6,7 @@ import asyncio
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -57,6 +57,7 @@ class MailboxMessage:
     kind: str  # finding | artifact | hypothesis_update | warning
     content: str
     data: dict[str, Any] = field(default_factory=dict)
+    run_id: str | None = None
     at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -80,6 +81,7 @@ class AgentMailbox:
         kind: str,
         content: str,
         data: dict[str, Any] | None = None,
+        run_id: str | None = None,
     ) -> MailboxMessage:
         msg = MailboxMessage(
             id=uuid.uuid4().hex[:12],
@@ -88,6 +90,7 @@ class AgentMailbox:
             kind=kind,
             content=content,
             data=dict(data or {}),
+            run_id=run_id,
         )
         with self._lock:
             bucket = self._messages.setdefault(session_id, [])
@@ -100,11 +103,19 @@ class AgentMailbox:
         )
         return msg
 
-    def list(self, session_id: str, *, kind: str | None = None) -> list[MailboxMessage]:
+    def list(
+        self,
+        session_id: str,
+        *,
+        kind: str | None = None,
+        run_id: str | None = None,
+    ) -> list[MailboxMessage]:
         with self._lock:
             msgs = list(self._messages.get(session_id, ()))
         if kind:
-            return [m for m in msgs if m.kind == kind]
+            msgs = [m for m in msgs if m.kind == kind]
+        if run_id is not None:
+            msgs = [m for m in msgs if m.run_id == run_id]
         return msgs
 
     def clear(self, session_id: str) -> None:
@@ -154,17 +165,24 @@ class SubagentManager:
 
     @staticmethod
     def recommended_concurrency(session: Session, requested: int) -> int:
-        """Caps parallel sub-agents to 1 when local models cannot co-reside in RAM."""
+        """Caps parallel sub-agents to 1 when any active local model endpoint cannot co-reside."""
         if requested <= 1:
             return 1
         try:
             from src.core.llm import llm_provider
 
-            plan = llm_provider.resident_plan(session)
-            if plan is not None and not plan.co_resident:
-                return 1
-        except Exception:
-            pass
+            providers = {
+                session.models.provider_for("manager"),
+                session.models.provider_for("worker"),
+                session.models.provider_for("vision"),
+            }
+            for provider_name in providers:
+                plan = llm_provider.resident_plan(provider_name)
+                if plan is not None and not plan.co_resident:
+                    return 1
+        except Exception as exc:
+            # Fall back to the caller's requested concurrency when local-provider inspection fails.
+            logger.debug("Could not inspect resident model concurrency; using requested bound", error=str(exc))
         return requested
 
     def register(
@@ -272,17 +290,39 @@ class SubagentManager:
 
         try:
             result = await task
-            summary = getattr(result, "summary", "") or str(result)[:400]
-            iterations = int(getattr(result, "iterations", 0) or 0)
-            artifacts = list(getattr(result, "artifacts", []) or [])
-            self.finish(
-                session.id,
-                agent_id,
-                status="completed",
-                summary=summary,
-                iterations=iterations,
-                artifacts=artifacts,
-            )
+            if isinstance(result, Mapping):
+                summary = str(result.get("summary") or result.get("answer") or result.get("output") or "")[:800]
+                iterations = int(result.get("iterations") or 0)
+                artifacts = list(result.get("artifacts") or [])
+                raw_status = str(result.get("status") or "completed").strip().lower()
+                err_msg = result.get("error")
+            else:
+                summary = str(getattr(result, "summary", "") or getattr(result, "answer", "") or result)[:800]
+                iterations = int(getattr(result, "iterations", 0) or 0)
+                artifacts = list(getattr(result, "artifacts", []) or [])
+                raw_status = str(getattr(result, "status", "completed") or "completed").strip().lower()
+                err_msg = getattr(result, "error", None)
+
+            if raw_status in {"error", "failed", "cancelled"}:
+                final_status = "failed" if raw_status == "error" else raw_status
+                self.finish(
+                    session.id,
+                    agent_id,
+                    status=final_status,
+                    summary=summary,
+                    error=str(err_msg or summary or f"Sub-agent returned status={raw_status}"),
+                    iterations=iterations,
+                    artifacts=artifacts,
+                )
+            else:
+                self.finish(
+                    session.id,
+                    agent_id,
+                    status="completed",
+                    summary=summary,
+                    iterations=iterations,
+                    artifacts=artifacts,
+                )
             return record, result
         except asyncio.CancelledError:
             self.finish(session.id, agent_id, status="cancelled", error="Cancelled")

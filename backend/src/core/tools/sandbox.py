@@ -29,6 +29,7 @@ from __future__ import annotations
 import atexit
 import io
 import os
+import secrets
 import socket
 import tarfile
 import threading
@@ -78,6 +79,7 @@ class SandboxSession(DaemonClient):
         self.container = None
         self.port: int | None = None
         self.created_at = time.time()
+        self._auth_token = secrets.token_hex(24)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
@@ -152,6 +154,7 @@ class SandboxSession(DaemonClient):
             workspace="/workspace",
             bind_host="0.0.0.0",
             mem_bytes=0,
+            auth_token=self._auth_token,
         )
         self._put_file(DAEMON_PATH, script)
         self.container.exec_run(f"python {DAEMON_PATH}", detach=True)

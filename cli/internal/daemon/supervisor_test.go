@@ -230,3 +230,35 @@ func TestBackoffAndHealthyReset(t *testing.T) {
 		t.Fatalf("expected restarts to reset after healthy uptime, got %d", m.restarts)
 	}
 }
+
+func TestSupervisorStopsDuringBackoff(t *testing.T) {
+	skipUnlessSelftest(t)
+
+	dir := t.TempDir()
+	frontendPort := freePort(t)
+	cfg := fastConfig(dir,
+		helperSpec(dir, "backend", "crash-immediately", 0),
+		helperSpec(dir, "frontend", "frontend", frontendPort),
+		1, frontendPort,
+	)
+	cfg.BackoffBase = 5 * time.Second
+	cfg.BackoffCap = 5 * time.Second
+
+	done := make(chan error, 1)
+	go func() { done <- Run(cfg) }()
+
+	// Wait briefly so backend crashes and enters the 5s restart backoff window.
+	time.Sleep(350 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(cfg.RunDir, "stop-requested"), []byte("1"), 0o644); err != nil {
+		t.Fatalf("writing stop sentinel: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected clean stop during backoff, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("supervisor did not stop promptly during backoff")
+	}
+}

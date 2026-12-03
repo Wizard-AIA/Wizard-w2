@@ -199,7 +199,9 @@ func Run(cfg Config) error {
 
 		case <-backendRestartCh:
 			if _, err := os.Stat(stopPath); err == nil {
-				_ = frontend.child.Terminate(cfg.TerminateGrace)
+				if frontend.child != nil {
+					_ = frontend.child.Terminate(cfg.TerminateGrace)
+				}
 				cleanupAll(cfg, backend, frontend, stopPath)
 				return nil
 			}
@@ -220,7 +222,9 @@ func Run(cfg Config) error {
 
 		case <-frontendRestartCh:
 			if _, err := os.Stat(stopPath); err == nil {
-				_ = backend.child.Terminate(cfg.TerminateGrace)
+				if backend.child != nil {
+					_ = backend.child.Terminate(cfg.TerminateGrace)
+				}
 				cleanupAll(cfg, backend, frontend, stopPath)
 				return nil
 			}

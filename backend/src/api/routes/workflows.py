@@ -79,7 +79,10 @@ async def create_workflow(
 
     run = workflow_engine.create_run(session, name=request.name, goal=request.goal, dag=dag)
     if request.background:
-        workflow_engine.start_background(run.id, session)
+        try:
+            workflow_engine.start_background(run.id, session)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     else:
         run = await workflow_engine.execute_run(run.id, session)
     return WorkflowRunResponse(**run.to_dict())
@@ -134,9 +137,15 @@ async def resume_workflow(
     if run is None or run.session_id != session.id:
         raise HTTPException(status_code=404, detail="Workflow run not found.")
     if background:
-        workflow_engine.start_background(run_id, session)
+        try:
+            workflow_engine.start_background(run_id, session)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     else:
-        run = await workflow_engine.execute_run(run_id, session)
+        try:
+            run = await workflow_engine.execute_run(run_id, session)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     return WorkflowRunResponse(**run.to_dict())
 
 

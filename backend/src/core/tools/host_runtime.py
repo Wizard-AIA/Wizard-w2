@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -80,6 +81,7 @@ class HostSession(DaemonClient):
         self._script_path: Path | None = None
         self._bootstrap_path: Path | None = None
         self._plan: SpawnPlan | None = None
+        self._auth_token = secrets.token_hex(24)
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ #
@@ -113,6 +115,7 @@ class HostSession(DaemonClient):
                 workspace=str(self.workspace_dir),
                 bind_host="127.0.0.1",
                 mem_bytes=settings.host_runtime_mem_bytes,
+                auth_token=self._auth_token,
             ),
             encoding="utf-8",
         )

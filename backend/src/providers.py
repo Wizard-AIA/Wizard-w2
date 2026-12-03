@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlparse
 
 
 ApiStyle = Literal["ollama", "openai", "anthropic"]
@@ -141,6 +142,26 @@ def is_local(provider: str) -> bool:
     return not is_cloud(provider)
 
 
+_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal"})
+
+
+def is_local_url(url: str | None) -> bool:
+    """True when *url* is empty or resolves to a loopback/local-bridge host."""
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    host = (parsed.hostname or "").strip().lower()
+    return not host or host in _LOCAL_HOSTS
+
+
+def is_remote_destination(provider: str, base_url: str | None = None) -> bool:
+    """True when either *provider* is cloud-hosted or *base_url* leaves this machine."""
+    if is_cloud(provider):
+        return True
+    return bool((base_url or "").strip()) and not is_local_url(base_url)
+
+
 def label_for(provider: str) -> str:
     descriptor = describe(provider)
     return descriptor.label if descriptor else provider
@@ -158,5 +179,7 @@ __all__ = [
     "exists",
     "is_cloud",
     "is_local",
+    "is_local_url",
+    "is_remote_destination",
     "label_for",
 ]

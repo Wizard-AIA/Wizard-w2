@@ -243,13 +243,18 @@ class LLMProvider:
         provider per role cannot route around it.
         """
         resolved_provider = settings.resolve_provider(provider)
+        descriptor = describe(resolved_provider)
+        style = descriptor.api_style if descriptor else "openai"
+        base_url = (
+            settings.provider_root_url(resolved_provider)
+            if style == "ollama"
+            else settings.provider_openai_base_url(resolved_provider)
+        )
 
-        refusal = check_provider(data_mode or "", resolved_provider, role.value)
+        refusal = check_provider(data_mode or "", resolved_provider, role.value, base_url=base_url)
         if refusal:
             raise DataModeViolation(refusal)
 
-        descriptor = describe(resolved_provider)
-        style = descriptor.api_style if descriptor else "openai"
         return ModelSpec(
             provider=resolved_provider,
             model=(model or self.default_model_for(role, resolved_provider)).strip(),
@@ -258,9 +263,7 @@ class LLMProvider:
             num_ctx=settings.LLM_NUM_CTX,
             keep_alive=self.keep_alive_for(resolved_provider),
             api_style=style,
-            base_url=settings.provider_root_url(resolved_provider)
-            if style == "ollama"
-            else settings.provider_openai_base_url(resolved_provider),
+            base_url=base_url,
             api_key=settings.provider_api_key(resolved_provider),
         )
 

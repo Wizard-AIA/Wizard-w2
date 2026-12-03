@@ -517,6 +517,7 @@ async def websocket_chat(
 
             if kind == "approval":
                 if not payload.get("approved"):
+                    session.task.pending_plan = None
                     await websocket.send_json(
                         {"type": EventType.STATUS.value, "content": "Plan rejected", "phase": "idle"}
                     )
@@ -525,7 +526,10 @@ async def websocket_chat(
                 if tool == "web_search":
                     approved_search = payload.get("query") or ""
                 else:
-                    approved_plan = payload.get("plan") or instruction
+                    # Bind approved plan to server-stored pending_plan when present so
+                    # a caller cannot inject an unreviewed replacement plan over WS.
+                    approved_plan = session.task.pending_plan or payload.get("plan") or instruction
+                    session.task.pending_plan = None
                     # Already approved, so the gate must not fire again — but the
                     # investigation still gets its full budget. Downgrading to
                     # `fast` here would have made approving a plan silently

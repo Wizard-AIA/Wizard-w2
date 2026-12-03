@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from src.config import settings
-from src.providers import CLOUD_PROVIDERS, LOCAL_PROVIDERS, is_cloud, label_for
+from src.providers import CLOUD_PROVIDERS, LOCAL_PROVIDERS, is_cloud, is_remote_destination, label_for
 
 
 DATA_MODES: tuple[str, ...] = ("local-only", "cloud-only", "hybrid")
@@ -106,7 +106,7 @@ class DataPolicy:
         return {"schema_only": self.schema_only, "per_dataset": dict(self.per_dataset)}
 
 
-def check_provider(mode: str, provider: str, role: str = "") -> str | None:
+def check_provider(mode: str, provider: str, role: str = "", *, base_url: str | None = None) -> str | None:
     """The refusal sentence for this pairing, or ``None`` when it is allowed.
 
     Names the mode, the role and the provider: "refused" without those three is
@@ -115,13 +115,14 @@ def check_provider(mode: str, provider: str, role: str = "") -> str | None:
     resolved = normalize(mode)
     where = f" for the {role} role" if role else ""
     label = label_for(provider)
+    remote = is_remote_destination(provider, base_url)
 
-    if resolved == "local-only" and is_cloud(provider):
+    if resolved == "local-only" and remote:
         return (
-            f"{label} is a cloud provider and this session is set to local-only, "
+            f"{label} targets a remote endpoint and this session is set to local-only, "
             f"so it cannot be used{where}. Choose a local provider, or change the data mode."
         )
-    if resolved == "cloud-only" and not is_cloud(provider):
+    if resolved == "cloud-only" and not is_cloud(provider) and not remote:
         return (
             f"{label} runs on this machine and this session is set to cloud-only, "
             f"so it cannot be used{where}. Choose a cloud provider, or change the data mode."
@@ -129,8 +130,8 @@ def check_provider(mode: str, provider: str, role: str = "") -> str | None:
     return None
 
 
-def allows_provider(mode: str, provider: str) -> bool:
-    return check_provider(mode, provider) is None
+def allows_provider(mode: str, provider: str, *, base_url: str | None = None) -> bool:
+    return check_provider(mode, provider, base_url=base_url) is None
 
 
 def allowed_providers(mode: str) -> frozenset[str]:
@@ -160,7 +161,13 @@ def disabled_tools(mode: str) -> list[str]:
 
 
 def should_redact(
-    mode: str, policy: DataPolicy, provider: str, dataset: str | None = None, origin: str | None = None
+    mode: str,
+    policy: DataPolicy,
+    provider: str,
+    dataset: str | None = None,
+    origin: str | None = None,
+    *,
+    base_url: str | None = None,
 ) -> bool:
     """Whether a prompt bound for ``provider`` must be stripped of real values.
 
@@ -168,7 +175,7 @@ def should_redact(
     hybrid with a cloud manager and a local worker, the planner gets schema only
     and the code generator gets the full picture.
     """
-    if not is_cloud(provider):
+    if not is_remote_destination(provider, base_url):
         return False
     if normalize(mode) == "local-only":
         # Unreachable in practice — resolution refuses first — but a redaction
