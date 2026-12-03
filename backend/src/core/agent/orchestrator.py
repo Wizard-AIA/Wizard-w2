@@ -201,6 +201,9 @@ class RunState:
     failed_error: str = ""
     from_cache: bool = False
     cache_scope: str = ""
+    cached_answer: str | None = None
+    cached_output_hash: str | None = None
+    grounding_warnings: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     pending_approval: dict[str, Any] | None = None
     #: Whether the caller can carry a consent question back to a human. False for
@@ -1126,9 +1129,11 @@ class AnalysisOrchestrator:
         # Taken once, so the solution is stored under the identity it was asked in.
         state.cache_scope = self._cache_scope(session, route, state)
         if route.plan not in (PlanPolicy.GATED, PlanPolicy.ONLY):
-            cached = semantic_cache.lookup(state.instruction, columns, scope=state.cache_scope)
+            cached = semantic_cache.lookup_entry(state.instruction, columns, scope=state.cache_scope)
         if cached:
-            state.code = runtime_backend.rebind_workspace_paths(cached, session.id)
+            state.code = runtime_backend.rebind_workspace_paths(cached["code"], session.id)
+            state.cached_answer = cached.get("answer")
+            state.cached_output_hash = cached.get("output_hash")
             state.from_cache = True
             state.plan = "Reused a previously verified solution for this question."
             state.analysis.plan.revise(state.plan, why="Reused a previously verified solution for this question.")
@@ -2938,6 +2943,17 @@ class AnalysisOrchestrator:
             await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
             return
 
+        if (
+            state.from_cache
+            and state.cached_answer
+            and state.cached_output_hash
+            and state.cached_output_hash == self._execution_output_hash(state.output, session.id)
+        ):
+            state.answer = state.cached_answer
+            await emit(emitter, EventType.CONTENT_DELTA, content=state.answer)
+            await self._check_grounding(state, emitter, session=session)
+            return
+
         handle = session.active_handle
         self._sync_plan_hypotheses(state)
         confidence_state = state.analysis.confidence or {}
@@ -3020,6 +3036,13 @@ class AnalysisOrchestrator:
         await self._check_grounding(state, emitter, session=session)
 
     @staticmethod
+    def _execution_output_hash(output: str, session_id: str) -> str:
+        """Hash execution output while treating only this session's workspace root as variable."""
+        workspace = runtime_backend.workspace_for(session_id).as_posix().rstrip("/")
+        stable_output = output.replace(workspace, "<session-workspace>") if workspace else output
+        return hashlib.blake2b(stable_output.encode("utf-8"), digest_size=32).hexdigest()
+
+    @staticmethod
     def _update_hypotheses(state: RunState, verification_status: str) -> None:
         """Transitions plan hypotheses using real verification and critic outcomes."""
         hyps = state.analysis.hypotheses
@@ -3066,6 +3089,7 @@ class AnalysisOrchestrator:
         warning = state.grounding.warning()
         if warning:
             state.warnings.append(warning)
+            state.grounding_warnings.append(warning)
             await emit(emitter, EventType.WARNING, content=warning)
             logger.info(
                 "Answer contained ungrounded figures",
@@ -3083,6 +3107,8 @@ class AnalysisOrchestrator:
                 if table_warn not in state.warnings:
                     state.warnings.append(table_warn)
                     await emit(emitter, EventType.WARNING, content=table_warn)
+                if table_warn not in state.grounding_warnings:
+                    state.grounding_warnings.append(table_warn)
 
     @staticmethod
     def _record_claim_evidence(state: RunState) -> None:
@@ -3191,7 +3217,15 @@ class AnalysisOrchestrator:
 
         if state.code and not state.error and not state.blocked and self._last_code_ran_ok(state):
             scope = state.cache_scope or self._cache_scope(session, state.route, state)
-            semantic_cache.add(state.instruction, columns, state.code, scope=scope)
+            answer_is_cacheable = bool(state.answer and not state.grounding_warnings)
+            semantic_cache.add(
+                state.instruction,
+                columns,
+                state.code,
+                scope=scope,
+                answer=state.answer if answer_is_cacheable else None,
+                output_hash=self._execution_output_hash(state.output, session.id) if answer_is_cacheable else None,
+            )
 
             if state.retries_total > 0 and state.failed_code:
                 try:

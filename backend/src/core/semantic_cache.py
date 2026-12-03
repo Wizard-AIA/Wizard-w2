@@ -42,8 +42,8 @@ class SemanticCache:
         return [*active_columns, f"__wizard_cache_scope_{digest}"]
 
     # ------------------------------------------------------------------ #
-    def lookup(self, query: str, active_columns: list[str], *, scope: str = "") -> str | None:
-        """Return code only for the same question, columns and scope."""
+    def lookup_entry(self, query: str, active_columns: list[str], *, scope: str = "") -> dict | None:
+        """Return the stored solution record for the same question and scope."""
         if not query or not active_columns:
             return None
 
@@ -51,9 +51,11 @@ class SemanticCache:
         cache_columns = self._scoped_columns(active_columns, scope)
         key = self._exact_key(query, cache_columns, scope)
         exact = cache.get(key)
-        if isinstance(exact, str) and exact:
+        if isinstance(exact, dict) and exact.get("code"):
             logger.info("Semantic cache hit (exact)")
             return exact
+        if isinstance(exact, str) and exact:
+            return {"code": exact, "answer": None, "output_hash": None}
 
         with self._inflight_lock:
             if key not in self._inflight:
@@ -63,9 +65,11 @@ class SemanticCache:
         with lock:
             # Recheck exact cache after acquiring lock
             exact = cache.get(key)
-            if isinstance(exact, str) and exact:
+            if isinstance(exact, dict) and exact.get("code"):
                 logger.info("Semantic cache hit (exact)")
                 return exact
+            if isinstance(exact, str) and exact:
+                return {"code": exact, "answer": None, "output_hash": None}
 
             normalized = query.strip()
             entries = db_mgr.get_cache_entries(cache_columns)
@@ -74,19 +78,38 @@ class SemanticCache:
                     code = entry.get("code")
                     if isinstance(code, str) and code:
                         logger.info("Exact cache hit (persistent)")
-                        cache.set(key, code, ttl=3600)
-                        return code
+                        record = {"code": code, "answer": entry.get("answer"), "output_hash": entry.get("output_hash")}
+                        cache.set(key, record, ttl=3600)
+                        return record
             return None
 
-    def add(self, query: str, active_columns: list[str], code: str, *, scope: str = ""):
+    def lookup(self, query: str, active_columns: list[str], *, scope: str = "") -> str | None:
+        """Return cached code for legacy callers."""
+        entry = self.lookup_entry(query, active_columns, scope=scope)
+        return entry["code"] if entry else None
+
+    def add(
+        self,
+        query: str,
+        active_columns: list[str],
+        code: str,
+        *,
+        scope: str = "",
+        answer: str | None = None,
+        output_hash: str | None = None,
+    ):
         """Stores successful code against the query that produced it."""
         if not query or not code or not active_columns:
             return
         try:
             normalized = query.strip()
             cache_columns = self._scoped_columns(active_columns, scope)
-            db_mgr.save_cache_entry(normalized, cache_columns, code)
-            get_cache().set(self._exact_key(query, cache_columns, scope), code, ttl=3600)
+            db_mgr.save_cache_entry(normalized, cache_columns, code, answer=answer, output_hash=output_hash)
+            get_cache().set(
+                self._exact_key(query, cache_columns, scope),
+                {"code": code, "answer": answer, "output_hash": output_hash},
+                ttl=3600,
+            )
             self._evict_if_needed()
         except Exception as exc:
             logger.error("Failed to store semantic cache entry", error=str(exc))

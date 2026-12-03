@@ -182,6 +182,13 @@ same words asked of another dataset (or through another workflow) replaced the
 earlier entry. A database with the old key is rebuilt on boot with its rows copied
 across (`_rekey_semantic_cache`).
 
+Successful exact repeats also store the written answer and a BLAKE2 hash of the
+execution output used to write it. The output hash normalizes only the current
+session workspace path, so plot and workspace file output can match across
+sessions while all other output differences trigger a fresh answer synthesis.
+Answer and hash columns are added through the boot-time `MIGRATIONS` path; older
+entries remain code-only until a successful turn refreshes them.
+
 ---
 
 ## Image Size

@@ -24,6 +24,8 @@ SEMANTIC_CACHE_TABLE = """
         columns TEXT,
         code TEXT,
         embedding BLOB,
+        answer TEXT,
+        output_hash TEXT,
         PRIMARY KEY (query, schema_hash)
     )
     """
@@ -310,6 +312,8 @@ INDEX_STATEMENTS = (
 MIGRATIONS = (
     ("semantic_cache", "schema_hash", "TEXT"),
     ("semantic_cache", "encoder_id", "TEXT DEFAULT ''"),
+    ("semantic_cache", "answer", "TEXT"),
+    ("semantic_cache", "output_hash", "TEXT"),
     ("feedbacks", "encoder_id", "TEXT DEFAULT ''"),
     ("trajectories", "schema_hash", "TEXT"),
     ("trajectories", "encoder_id", "TEXT DEFAULT ''"),
@@ -713,13 +717,13 @@ class DatabaseManager:
             with self._read() as conn:
                 if active_columns is not None:
                     rows = conn.execute(
-                        "SELECT query, columns, code, embedding, COALESCE(encoder_id, '') AS encoder_id"
+                        "SELECT query, columns, code, embedding, answer, output_hash, COALESCE(encoder_id, '') AS encoder_id"
                         " FROM semantic_cache WHERE schema_hash = ?",
                         (self._schema_hash(active_columns),),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT query, columns, code, embedding, COALESCE(encoder_id, '') AS encoder_id"
+                        "SELECT query, columns, code, embedding, answer, output_hash, COALESCE(encoder_id, '') AS encoder_id"
                         " FROM semantic_cache"
                     ).fetchall()
 
@@ -728,6 +732,8 @@ class DatabaseManager:
                         "query": row["query"],
                         "columns": json.loads(row["columns"]),
                         "code": row["code"],
+                        "answer": row["answer"],
+                        "output_hash": row["output_hash"],
                         "embedding": self._deserialize_vector(row["embedding"]),
                         "encoder_id": row["encoder_id"],
                     }
@@ -745,14 +751,16 @@ class DatabaseManager:
         embedding: np.ndarray | None = None,
         *,
         encoder_id: str = "",
+        answer: str | None = None,
+        output_hash: str | None = None,
     ):
         try:
             normalized = query.strip()
             schema_hash = self._schema_hash(columns)
             with self._write() as conn:
                 cursor = conn.execute(
-                    "INSERT OR REPLACE INTO semantic_cache (query, schema_hash, columns, code, embedding, encoder_id)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO semantic_cache (query, schema_hash, columns, code, embedding, encoder_id, answer, output_hash)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         normalized,
                         schema_hash,
@@ -760,6 +768,8 @@ class DatabaseManager:
                         code,
                         None if embedding is None else self._serialize_vector(embedding),
                         encoder_id,
+                        answer,
+                        output_hash,
                     ),
                 )
                 rowid = int(cursor.lastrowid or 0)

@@ -794,6 +794,12 @@ async def test_an_invented_figure_is_flagged(loaded_session: Session, stub_llm) 
     # The answer itself is untouched: editing model output after the fact is how
     # legitimate results were deleted last time.
     assert "87.4" in result.answer
+    from src.core.database import db_mgr
+
+    cached = [entry for entry in db_mgr.get_cache_entries() if entry["query"] == "total of A"]
+    assert len(cached) == 1
+    assert cached[0]["answer"] is None
+    assert cached[0]["output_hash"] is None
 
 
 async def test_code_assumptions_are_recorded(loaded_session: Session, stub_llm) -> None:  # noqa: F811
@@ -1102,3 +1108,77 @@ async def test_repeating_the_same_analysis_reuses_every_phase_14_cache(
     assert result2.verification == result1.verification
     assert understand_calls == 1, "the second turn should reuse the cached understanding"
     assert validator_calls == 1, "the second turn should reuse the cached validator findings"
+
+
+async def test_matching_cached_execution_output_reuses_answer_without_llm(loaded_session: Session, stub_llm) -> None:  # noqa: F811
+    from src.core.agent.orchestrator import AnalysisOrchestrator, RunState
+
+    stub = stub_llm([])
+    state = RunState(instruction="how many rows?", output="rows: 2", code="print(len(df))", from_cache=True)
+    state.cached_answer = "There are 2 rows."
+    state.cached_output_hash = AnalysisOrchestrator._execution_output_hash(state.output, loaded_session.id)
+    collector = EventCollector()
+
+    await orchestrator._answer(state, loaded_session, collector)
+
+    assert state.answer == "There are 2 rows."
+    assert stub.prompts == []
+    assert [event.data["content"] for event in collector.of_type(EventType.CONTENT_DELTA)] == ["There are 2 rows."]
+
+
+async def test_changed_cached_execution_output_synthesizes_a_fresh_answer(loaded_session: Session, stub_llm) -> None:  # noqa: F811
+    from src.core.agent.orchestrator import AnalysisOrchestrator, RunState
+
+    stub = stub_llm(["There are now 3 rows."])
+    state = RunState(instruction="how many rows?", output="rows: 3", code="print(len(df))", from_cache=True)
+    state.cached_answer = "There are 2 rows."
+    state.cached_output_hash = AnalysisOrchestrator._execution_output_hash("rows: 2", loaded_session.id)
+    collector = EventCollector()
+
+    await orchestrator._answer(state, loaded_session, collector)
+
+    assert state.answer == "There are now 3 rows."
+    assert len(stub.prompts) == 1
+
+
+def test_cached_output_hash_ignores_only_the_current_session_workspace(loaded_session: Session) -> None:
+    from src.core.agent.orchestrator import AnalysisOrchestrator
+    from src.core.tools import runtime as runtime_backend
+
+    root = runtime_backend.workspace_for(loaded_session.id).as_posix()
+    same_with_path = f"saved {root}/plot.png"
+    assert AnalysisOrchestrator._execution_output_hash(same_with_path, loaded_session.id) == (
+        AnalysisOrchestrator._execution_output_hash("saved <session-workspace>/plot.png", loaded_session.id)
+    )
+    assert AnalysisOrchestrator._execution_output_hash("saved plot.png", loaded_session.id) != (
+        AnalysisOrchestrator._execution_output_hash("saved other.png", loaded_session.id)
+    )
+
+
+async def test_exact_repeat_reuses_answer_after_rerunning_cached_code(loaded_session: Session, stub_llm) -> None:  # noqa: F811
+    from src.core.database import db_mgr
+
+    question = "how many rows are in the data?"
+    first_stub = stub_llm(
+        [
+            "1. Count the rows",
+            "```python\nprint(len(df))\n```",
+            "There are 2 rows.",
+        ]
+    )
+    first = await orchestrator.run(session=loaded_session, instruction=question, mode="fast")
+    assert first.answer == "There are 2 rows."
+    entries = [entry for entry in db_mgr.get_cache_entries() if entry["query"] == question]
+    assert len(entries) == 1
+    assert entries[0]["answer"] == "There are 2 rows.", first.warnings
+    assert entries[0]["output_hash"]
+
+    second_stub = stub_llm([])
+    collector = EventCollector()
+    second = await orchestrator.run(session=loaded_session, instruction=question, mode="fast", emitter=collector)
+
+    assert second.answer == "There are 2 rows."
+    assert first_stub.prompts
+    assert second_stub.prompts == []
+    assert len(collector.of_type(EventType.OBSERVATION)) == 1
+    assert len(collector.of_type(EventType.FINAL)) == 1

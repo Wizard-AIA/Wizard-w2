@@ -71,6 +71,20 @@ def test_exact_lookup_survives_persistence() -> None:
     assert cache.lookup("Rows where code = 'ab'", ["code"], scope="same") is None
 
 
+def test_answer_and_output_hash_survive_cache_persistence() -> None:
+    from src.core.infra.cache import get_cache
+
+    cache = SemanticCache()
+    cache.add("repeat", ["A"], "print(1)", answer="One.", output_hash="abc", scope="same")
+    get_cache().clear()
+
+    assert cache.lookup_entry("repeat", ["A"], scope="same") == {
+        "code": "print(1)",
+        "answer": "One.",
+        "output_hash": "abc",
+    }
+
+
 def test_cache_scope_follows_the_conversation_and_documents(loaded_session) -> None:
     from src.core.agent.orchestrator import AnalysisOrchestrator, RunState
     from src.core.ingest.documents import ContextDocument
@@ -159,7 +173,9 @@ def test_an_existing_cache_is_moved_to_the_new_key_without_losing_entries() -> N
     rows = {row["query"]: row["code"] for row in conn.execute("SELECT query, code FROM semantic_cache")}
     assert rows == {"q1": "code1", "q2": "code2"}, "a NULL hash becomes the empty one, and nothing is dropped"
     # The point of the change: the same question under another hash is now a separate row.
-    conn.execute("INSERT INTO semantic_cache VALUES ('q1', 'other', '[]', 'code3', NULL)")
+    conn.execute(
+        "INSERT INTO semantic_cache (query, schema_hash, columns, code, embedding) VALUES ('q1', 'other', '[]', 'code3', NULL)"
+    )
     assert conn.execute("SELECT COUNT(*) FROM semantic_cache WHERE query = 'q1'").fetchone()[0] == 2
 
 
@@ -200,3 +216,24 @@ def test_a_fresh_database_is_created_with_the_new_key() -> None:
     assert _key(conn) == ["query", "schema_hash"]
     DatabaseManager._rekey_semantic_cache(conn)  # already right: no rebuild
     assert _key(conn) == ["query", "schema_hash"]
+
+
+def test_answer_columns_are_added_to_an_existing_database(tmp_path) -> None:
+    path = tmp_path / "answer-cache.db"
+    old = sqlite3.connect(path)
+    old.execute(
+        "CREATE TABLE semantic_cache (query TEXT NOT NULL, schema_hash TEXT NOT NULL, columns TEXT, code TEXT, embedding BLOB, PRIMARY KEY(query, schema_hash))"
+    )
+    old.execute("INSERT INTO semantic_cache VALUES ('saved', 'A', '[\"A\"]', 'print(1)', NULL)")
+    old.commit()
+    old.close()
+
+    upgraded = DatabaseManager(str(path))
+    try:
+        with upgraded._read() as conn:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(semantic_cache)")}
+            assert {"answer", "output_hash"} <= columns
+            row = conn.execute("SELECT code, answer, output_hash FROM semantic_cache WHERE query='saved'").fetchone()
+            assert tuple(row) == ("print(1)", None, None)
+    finally:
+        upgraded.close()

@@ -130,8 +130,12 @@ against that question, not against the words "go ahead". Adding, switching or
 removing a dataset resets the task. A cancelled turn does not clear the chart
 from the turn before it.
 
-The answer cache stores a solution only from a turn that produced code and did
-not fail. It serves exact question repeats (case included; only leading and
+The answer cache stores code and, when synthesis completed without warnings, its
+written answer plus a hash of the execution output that answer used. On an exact
+repeat it reruns the code and returns the stored answer without a model call only
+when the output hash matches; changed output is synthesized again. Failed,
+blocked, or warning-bearing turns never store an answer. It serves exact question
+repeats (case included; only leading and
 trailing whitespace is ignored) for the same dataset content, columns, workflow,
 run mode/depth, selected models and providers, data mode, redaction scope,
 reference documents and preceding questions. Similar questions never reuse cached

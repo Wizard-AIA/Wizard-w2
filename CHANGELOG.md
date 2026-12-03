@@ -162,6 +162,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   `LLM_NUM_CTX` failed the suite on that machine while CI stayed green.
 
 ### Changed
+
+- An exact repeat of a question reuses the stored answer, without a model call,
+  when rerunning its code produces the same output.
 - Dependabot auto-merges patch and minor updates only. A major update (zod 3 to
   4 merged unreviewed while the audit was failing) now waits for a person.
   TypeScript majors are held back until typescript-eslint supports TS 7, since
