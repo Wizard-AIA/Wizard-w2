@@ -190,28 +190,35 @@ class ContextRetriever:
         *,
         limit: int,
         min_score: float,
+        encoder_ids: list[str] | None = None,
+        fts_boost: dict[int, float] | None = None,
     ) -> list[tuple[float, int]]:
-        """Combines dense similarity and lexical overlap via RRF and optional reranking."""
+        """Combines dense similarity, FTS5 BM25 hits, and lexical overlap via RRF."""
         if not candidates:
             return []
 
-        dense_ranked = embedding_service.rank(query, candidates)
+        dense_ranked = embedding_service.rank(query, candidates, encoder_ids=encoder_ids)
         dense_by_idx = {idx: score for score, idx in dense_ranked}
 
         query_tokens = tokenize(query)
         lexical_ranked = sorted(
-            ((lexical_overlap(query_tokens, text), idx) for idx, (text, _) in enumerate(candidates)),
+            (
+                (max(lexical_overlap(query_tokens, text), (fts_boost or {}).get(idx, 0.0)), idx)
+                for idx, (text, _) in enumerate(candidates)
+            ),
             key=lambda item: item[0],
             reverse=True,
         )
+        lex_by_idx = {idx: score for score, idx in lexical_ranked}
 
-        # Keep threshold gating grounded in real semantic/lexical scores so
+        # Keep threshold gating grounded in real semantic/lexical/FTS scores so
         # irrelevant items cannot slip in purely via RRF rank normalization.
         eligible = {
             idx
             for idx in range(len(candidates))
             if dense_by_idx.get(idx, 0.0) >= min_score
-            or (not embedding_service.is_semantic and lexical_overlap(query_tokens, candidates[idx][0]) >= min_score)
+            or (fts_boost and fts_boost.get(idx, 0.0) > 0)
+            or (not embedding_service.is_semantic and lex_by_idx.get(idx, 0.0) >= min_score)
         }
         if not eligible:
             return []
@@ -226,18 +233,24 @@ class ContextRetriever:
             reranked = get_reranker().rerank(query, rerank_inputs, top_k=limit)
             return [(dense_by_idx.get(int(doc_id), score), int(doc_id)) for doc_id, score in reranked]
 
-        return [(dense_by_idx.get(idx, 0.0), idx) for idx in top_indices[:limit]]
+        return [(max(dense_by_idx.get(idx, 0.0), lex_by_idx.get(idx, 0.0)), idx) for idx in top_indices[:limit]]
 
     # ------------------------------------------------------------------ #
     # Memory retrieval
     # ------------------------------------------------------------------ #
-    def retrieve_memories(self, query: str, session_id: str | None = None) -> list[RetrievedChunk]:
-        """Semantically relevant prior interactions for this session."""
+    def retrieve_memories(
+        self,
+        query: str,
+        session_id: str | None = None,
+        *,
+        policy_scope: str | None = None,
+    ) -> list[RetrievedChunk]:
+        """Semantically relevant prior interactions scoped by session and policy."""
         if not settings.RAG_ENABLED:
             return []
 
         try:
-            memories = db_mgr.get_memories(session_id=session_id, limit=200)
+            memories = db_mgr.get_memories(session_id=session_id, limit=200, policy_scope=policy_scope)
         except Exception as exc:
             logger.warning("Memory retrieval failed", error=str(exc))
             return []
@@ -245,8 +258,36 @@ class ContextRetriever:
         if not memories:
             return []
 
+        fts_scores_by_rowid: dict[int, float] = {}
+        try:
+            fts_hits = db_mgr.fts_search(
+                "memories", query, limit=max(10, self.top_k * 3), session_id=session_id, policy_scope=policy_scope
+            )
+            if fts_hits:
+                max_fts = max((float(hit.get("score") or 0.0) for hit in fts_hits), default=1.0) or 1.0
+                for hit in fts_hits:
+                    rowid = hit.get("rowid")
+                    if rowid is not None:
+                        fts_scores_by_rowid[int(rowid)] = min(1.0, max(0.2, float(hit.get("score") or 0.0) / max_fts))
+        except Exception as exc:
+            logger.debug("FTS5 memory pre-scoring skipped", error=str(exc))
+
+        fts_boost: dict[int, float] = {}
+        for idx, mem in enumerate(memories):
+            row_id = mem.get("id")
+            if row_id is not None and int(row_id) in fts_scores_by_rowid:
+                fts_boost[idx] = fts_scores_by_rowid[int(row_id)]
+
         candidates = [(m.get("instruction") or "", m.get("embedding")) for m in memories]
-        ranked = self._hybrid_rank(query, candidates, limit=self.top_k, min_score=self.min_similarity)
+        encoder_ids = [str(m.get("encoder_id") or "") for m in memories]
+        ranked = self._hybrid_rank(
+            query,
+            candidates,
+            limit=self.top_k,
+            min_score=self.min_similarity,
+            encoder_ids=encoder_ids,
+            fts_boost=fts_boost,
+        )
 
         chunks: list[RetrievedChunk] = []
         for score, index in ranked:
@@ -273,7 +314,14 @@ class ContextRetriever:
             return None
 
         candidates = [(e.get("instruction") or "", e.get("embedding")) for e in entries]
-        ranked = self._hybrid_rank(query, candidates, limit=1, min_score=settings.TRAJECTORY_MIN_SIMILARITY)
+        encoder_ids = [str(e.get("encoder_id") or "") for e in entries]
+        ranked = self._hybrid_rank(
+            query,
+            candidates,
+            limit=1,
+            min_score=settings.TRAJECTORY_MIN_SIMILARITY,
+            encoder_ids=encoder_ids,
+        )
         if not ranked:
             return None
 
@@ -349,9 +397,15 @@ class ContextRetriever:
         return [schema for _, schema in scored[:limit]]
 
     # ------------------------------------------------------------------ #
-    def build_context_block(self, query: str, session_id: str | None) -> str:
+    def build_context_block(
+        self,
+        query: str,
+        session_id: str | None,
+        *,
+        policy_scope: str | None = None,
+    ) -> str:
         """Renders retrieved memories into a prompt block, or "" when nothing is relevant."""
-        chunks = self.retrieve_memories(query, session_id=session_id)
+        chunks = self.retrieve_memories(query, session_id=session_id, policy_scope=policy_scope)
         if not chunks:
             return ""
         body = "\n\n".join(chunk.text for chunk in chunks)

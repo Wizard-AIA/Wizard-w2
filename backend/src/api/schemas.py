@@ -419,6 +419,9 @@ class DatasetSummary(BaseModel):
     loaded_at: float
     #: The connection this table was imported from, or `""` for an uploaded file.
     origin: str = ""
+    generation: int = 1
+    generation_id: str = ""
+    content_hash: str = ""
 
 
 class UploadResponse(BaseModel):

@@ -245,10 +245,13 @@ class _RemoteEncoder:
             else:
                 headers["Authorization"] = f"Bearer {key}"
         try:
+            from src.core.llm.admission import endpoint_admission
+
             request_timeout = settings.EMBEDDING_TIMEOUT if timeout is None else timeout
-            response = self._http().post(url, json=payload, headers=headers, timeout=request_timeout)
-            response.raise_for_status()
-            vectors = self._vectors_from(response.json())
+            with endpoint_admission.hold_sync(self.provider, base_url=url):
+                response = self._http().post(url, json=payload, headers=headers, timeout=request_timeout)
+                response.raise_for_status()
+                vectors = self._vectors_from(response.json())
         except Exception as exc:
             logger.warning("Remote embedding failed", provider=self.provider, model=self.model, error=str(exc))
             return None
@@ -582,26 +585,34 @@ class EmbeddingService:
     def similarity(self, a: np.ndarray | None, b: np.ndarray | None) -> float:
         return cosine_similarity(a, b)
 
-    def rank(self, query: str, candidates: list[tuple[str, np.ndarray | None]]) -> list[tuple[float, int]]:
+    def rank(
+        self,
+        query: str,
+        candidates: list[tuple[str, np.ndarray | None]],
+        *,
+        encoder_ids: list[str] | None = None,
+    ) -> list[tuple[float, int]]:
         """Scores ``candidates`` against ``query``; returns (score, index) sorted desc.
 
-        A stored vector is re-encoded when it is missing *or* when its width does
-        not match the query's. Switching encoder -- MiniLM's 384 dimensions to a
-        768-dimension provider model, or back to the hashing fallback -- would
-        otherwise score every previously-stored row at exactly 0.0, silently
-        emptying the semantic cache and the trajectory memory rather than
-        rebuilding them.
+        A stored vector is re-encoded when it is missing, its width does not match
+        the query's, or its stored ``encoder_id`` differs from the active encoder.
         """
         if not candidates:
             return []
         query_vec = self.encode(query)
         width = query_vec.size
+        active_encoder = self.encoder_id
 
-        stale = [
-            index
-            for index, (_, vector) in enumerate(candidates)
-            if vector is None or len(vector) == 0 or np.asarray(vector).size != width
-        ]
+        stale: list[int] = []
+        for index, (_, vector) in enumerate(candidates):
+            stored_enc = encoder_ids[index] if encoder_ids is not None and index < len(encoder_ids) else ""
+            if (
+                vector is None
+                or len(vector) == 0
+                or np.asarray(vector).size != width
+                or (stored_enc and stored_enc != active_encoder)
+            ):
+                stale.append(index)
         refreshed: dict[int, np.ndarray] = {}
         if stale:
             encoded = self.encode_many([candidates[index][0] for index in stale])

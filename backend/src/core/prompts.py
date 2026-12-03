@@ -11,6 +11,7 @@ question, and per-section output is capped.
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -37,6 +38,36 @@ def prompt_chars(prompt: str) -> int:
 
 def _cap_text(text: str, limit: int) -> str:
     return _middle_out(text, limit) if len(text) > limit else text
+
+
+def load_trusted_project_instructions() -> str:
+    """Loads one explicitly configured trusted ``WIZARD.md`` advisory file.
+
+    Never walks parent directories or reads session upload workspaces; only
+    ``settings.WIZARD_INSTRUCTIONS_FILE`` when explicitly configured as an
+    existing regular file.
+    """
+    raw_path = (getattr(settings, "WIZARD_INSTRUCTIONS_FILE", "") or "").strip()
+    if not raw_path:
+        return ""
+    try:
+        resolved = Path(raw_path).expanduser().resolve(strict=True)
+    except OSError:
+        return ""
+    if not resolved.is_file():
+        return ""
+    try:
+        text = resolved.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    cap = max(256, int(getattr(settings, "WIZARD_INSTRUCTIONS_MAX_CHARS", 4000) or 4000))
+    prefix = f'<project_instructions source="{resolved.name}" advisory="true">\n'
+    suffix = "\n</project_instructions>\n"
+    inner_cap = max(64, cap - len(prefix) - len(suffix))
+    bounded = _cap_text(text, inner_cap)[:inner_cap]
+    return f"{prefix}{bounded}{suffix}"
 
 
 def _describe_columns(df: pd.DataFrame, columns: list[str], redact: bool = False) -> str:
@@ -548,6 +579,7 @@ def create_planning_prompt(
     redact: bool = False,
     skills: str = "",
     understanding: dict[str, Any] | None = None,
+    project_instructions: str = "",
 ) -> str:
     """Manager prompt: produce a plan, not code.
 
@@ -585,7 +617,7 @@ You are a fast analytical planner. Produce a terse, concrete, numbered implement
 </role>
 
 {context}
-{skills}{bounded_history}{revision_block}
+{project_instructions}{skills}{bounded_history}{revision_block}
 <user_request>
 {instruction}
 </user_request>
@@ -601,7 +633,7 @@ your plan -- you do not write Python code yourself.
 </role>
 
 {context}
-{skills}{bounded_memory}{bounded_history}{revision_block}
+{project_instructions}{skills}{bounded_memory}{bounded_history}{revision_block}
 <user_request>
 {instruction}
 </user_request>

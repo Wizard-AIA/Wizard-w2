@@ -81,7 +81,9 @@ class SemanticCache:
                 return None
 
             ranked = embedding_service.rank(
-                query.strip().lower(), [(c["query"], c.get("embedding")) for c in candidates]
+                query.strip().lower(),
+                [(c["query"], c.get("embedding")) for c in candidates],
+                encoder_ids=[c.get("encoder_id", "") for c in candidates],
             )
             if not ranked:
                 return None
@@ -103,7 +105,13 @@ class SemanticCache:
         try:
             normalized = query.strip().lower()
             cache_columns = self._scoped_columns(active_columns, scope)
-            db_mgr.save_cache_entry(normalized, cache_columns, code, embedding_service.encode(normalized))
+            db_mgr.save_cache_entry(
+                normalized,
+                cache_columns,
+                code,
+                embedding_service.encode(normalized),
+                encoder_id=embedding_service.encoder_id,
+            )
             get_cache().set(self._exact_key(query, cache_columns, scope), code, ttl=3600)
             self._evict_if_needed()
         except Exception as exc:

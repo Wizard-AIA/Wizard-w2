@@ -112,6 +112,7 @@ from src.core.prompts import (
     create_reflection_prompt,
     create_replan_prompt,
     create_verification_prompt,
+    load_trusted_project_instructions,
 )
 from src.core.rag.retriever import context_retriever
 from src.core.security.code_guard import imported_modules
@@ -407,6 +408,12 @@ class AnalysisOrchestrator:
         URL endpoints configured for Ollama or OpenAI-compatible providers.
         """
         return AnalysisOrchestrator._session_requires_redaction(session, session.models.provider_for(role))
+
+    @staticmethod
+    def _memory_policy_scope(session: Session) -> str:
+        """Scoping key separating working memories recorded under different data-mode/schema policies."""
+        redact = AnalysisOrchestrator._session_requires_redaction(session, session.models.manager_provider)
+        return f"{session.data_mode}:schema_only={int(redact)}"
 
     async def _budget_for(self, session: Session, mode: str, manager_model: str | None = None) -> TierBudget:
         """Sizes this turn to the model actually behind the manager role.
@@ -1109,6 +1116,7 @@ class AnalysisOrchestrator:
         # above, so a turn that never plans never pays for it either.
         skills_block = await self._consult_skills(state, session, emitter)
 
+        policy_scope = self._memory_policy_scope(session)
         prompt = create_planning_prompt(
             state.instruction,
             session.df,
@@ -1118,7 +1126,11 @@ class AnalysisOrchestrator:
             # distill means it thinks twice -- once natively and once to order --
             # for a plan that the loop is about to revise from real output anyway.
             mode="fast" if state.mode == "fast" or budget.tier == "compact" else "standard",
-            memory_context=working_memory.get_context_string(state.instruction, session_id=session.id),
+            memory_context=working_memory.get_context_string(
+                state.instruction,
+                session_id=session.id,
+                policy_scope=policy_scope,
+            ),
             previous_code=previous_code if self.is_visual_revision(state.instruction, previous_code) else None,
             session_id=session.id,
             history=session.history_prompt(redact_sensitive=self._redact_for(session, "manager")),
@@ -1126,6 +1138,7 @@ class AnalysisOrchestrator:
             redact=self._redact_for(session, "manager"),
             skills=skills_block,
             understanding=state.analysis.understanding,
+            project_instructions=load_trusted_project_instructions(),
         )
 
         raw = await self._stream_plan(prompt, session, emitter, state)
@@ -3048,6 +3061,7 @@ class AnalysisOrchestrator:
                         error_message=state.failed_error,
                         corrected_code=state.code,
                         embedding=embedding_service.encode(state.instruction.strip().lower()),
+                        encoder_id=embedding_service.encoder_id,
                     )
                     logger.info("Recorded a failure-recovery trajectory")
                 except Exception as exc:
@@ -3092,6 +3106,7 @@ class AnalysisOrchestrator:
                 result=state.answer or state.output,
                 meta={"quality_score": quality.get("score", 100), "cached": state.from_cache},
                 session_id=session.id,
+                policy_scope=self._memory_policy_scope(session),
             )
         # The question and the ordered, real executed steps -- not just the last
         # code string -- so a turn can be re-exported after a later turn has run
@@ -3117,6 +3132,7 @@ class AnalysisOrchestrator:
                 "instruction": state.instruction,
                 "steps": exported_steps,
                 "workflow": state.route.workflow.value if state.route else "",
+                "dataset_generations": [h.generation_id for h in session.datasets.values()],
             },
         )
 

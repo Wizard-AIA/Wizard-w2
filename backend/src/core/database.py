@@ -223,6 +223,51 @@ SCHEMA_STATEMENTS = (
         UNIQUE(run_id, node_id)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        created_at REAL NOT NULL,
+        last_seen REAL NOT NULL,
+        active_dataset TEXT,
+        data_mode TEXT NOT NULL DEFAULT 'local-only',
+        data_policy TEXT NOT NULL DEFAULT '{}',
+        models TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'active'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS session_datasets (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        table_key TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        row_count INTEGER NOT NULL,
+        col_count INTEGER NOT NULL,
+        source_format TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT '',
+        artifact_path TEXT NOT NULL,
+        catalog TEXT NOT NULL DEFAULT '{}',
+        profile TEXT NOT NULL DEFAULT '{}',
+        loaded_at REAL NOT NULL,
+        removed_at REAL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS session_documents (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        source_format TEXT NOT NULL DEFAULT 'txt',
+        text TEXT NOT NULL,
+        chunks_json TEXT NOT NULL DEFAULT '[]',
+        loaded_at REAL NOT NULL,
+        removed_at REAL
+    )
+    """,
 )
 
 INDEX_STATEMENTS = (
@@ -248,14 +293,23 @@ INDEX_STATEMENTS = (
     "CREATE INDEX IF NOT EXISTS idx_analysis_runs_time ON analysis_runs(created_at)",
     "CREATE INDEX IF NOT EXISTS idx_workflow_runs_session ON workflow_runs(session_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_workflow_nodes_run ON workflow_nodes(run_id, node_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_last_seen ON sessions(last_seen DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_session_datasets_active ON session_datasets(session_id, removed_at, name)",
+    "CREATE INDEX IF NOT EXISTS idx_session_documents_active ON session_documents(session_id, removed_at, name)",
+    "CREATE INDEX IF NOT EXISTS idx_working_memory_scope ON working_memory(session_id, policy_scope, encoder_id)",
 )
 
 # Columns added after the initial release, applied idempotently on boot.
 MIGRATIONS = (
     ("semantic_cache", "schema_hash", "TEXT"),
+    ("semantic_cache", "encoder_id", "TEXT DEFAULT ''"),
     ("trajectories", "schema_hash", "TEXT"),
+    ("trajectories", "encoder_id", "TEXT DEFAULT ''"),
     ("working_memory", "session_id", "TEXT"),
     ("working_memory", "embedding", "BLOB"),
+    ("working_memory", "encoder_id", "TEXT DEFAULT ''"),
+    ("working_memory", "project_id", "TEXT DEFAULT ''"),
+    ("working_memory", "policy_scope", "TEXT DEFAULT ''"),
     ("schema_registry", "session_id", "TEXT"),
 )
 
@@ -394,15 +448,7 @@ class DatabaseManager:
                     conn.execute(statement)
 
                 if self._has_vec:
-                    conn.execute(
-                        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_semantic_cache USING vec0(embedding float[384], +cache_key TEXT)"
-                    )
-                    conn.execute(
-                        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_trajectories USING vec0(embedding float[384], +session_id TEXT)"
-                    )
-                    conn.execute(
-                        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_memories USING vec0(embedding float[384], +session_id TEXT)"
-                    )
+                    self._ensure_vec_tables(conn)
 
                 fts_cols = [row["name"] for row in conn.execute("PRAGMA table_info(fts_trajectories)").fetchall()]
                 if fts_cols and fts_cols != ["instruction", "failed_code", "corrected_code"]:
@@ -439,9 +485,92 @@ class DatabaseManager:
                 )
                 if fts_cols != ["instruction", "failed_code", "corrected_code"]:
                     conn.execute("INSERT INTO fts_trajectories(fts_trajectories) VALUES ('rebuild')")
+
+                mem_fts_cols = [row["name"] for row in conn.execute("PRAGMA table_info(fts_memories)").fetchall()]
+                if mem_fts_cols and mem_fts_cols != ["instruction", "plan", "result"]:
+                    conn.execute("DROP TABLE IF EXISTS fts_memories")
+                conn.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS fts_memories "
+                    "USING fts5(instruction, plan, result, content='working_memory', content_rowid='id')"
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_memories_ai AFTER INSERT ON working_memory BEGIN
+                        INSERT INTO fts_memories(rowid, instruction, plan, result)
+                        VALUES (new.id, new.instruction, new.plan, new.result);
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_memories_ad AFTER DELETE ON working_memory BEGIN
+                        INSERT INTO fts_memories(fts_memories, rowid, instruction, plan, result)
+                        VALUES ('delete', old.id, old.instruction, old.plan, old.result);
+                    END
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TRIGGER IF NOT EXISTS fts_memories_au AFTER UPDATE ON working_memory BEGIN
+                        INSERT INTO fts_memories(fts_memories, rowid, instruction, plan, result)
+                        VALUES ('delete', old.id, old.instruction, old.plan, old.result);
+                        INSERT INTO fts_memories(rowid, instruction, plan, result)
+                        VALUES (new.id, new.instruction, new.plan, new.result);
+                    END
+                    """
+                )
+                if mem_fts_cols != ["instruction", "plan", "result"]:
+                    conn.execute("INSERT INTO fts_memories(fts_memories) VALUES ('rebuild')")
             logger.info("SQLite database initialized", path=self.db_path)
         except Exception as e:
             logger.error("Failed to initialize SQLite database", error=str(e))
+
+    def _ensure_vec_tables(self, conn: sqlite3.Connection, dim: int = 384) -> None:
+        """Creates or upgrades sqlite-vec tables with scope and encoder metadata columns."""
+        if not self._has_vec:
+            return
+        safe_dim = max(1, int(dim))
+        specs = {
+            "vec_semantic_cache": f"embedding float[{safe_dim}], +cache_key TEXT, +encoder_id TEXT",
+            "vec_trajectories": f"embedding float[{safe_dim}], +session_id TEXT, +encoder_id TEXT, +policy_scope TEXT",
+            "vec_memories": (
+                f"embedding float[{safe_dim}], +session_id TEXT, +encoder_id TEXT, +project_id TEXT, +policy_scope TEXT"
+            ),
+        }
+        for table, definition in specs.items():
+            cols = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+            required = ["encoder_id", "policy_scope"] if table != "vec_semantic_cache" else ["encoder_id"]
+            if cols and not all(col in cols for col in required):
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
+            conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING vec0({definition})")
+
+    def _upsert_vec_row(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        rowid: int,
+        embedding: np.ndarray | None,
+        metadata: dict[str, str],
+    ) -> None:
+        if not self._has_vec or embedding is None:
+            return
+        arr = np.asarray(embedding, dtype=np.float32).ravel()
+        if arr.size == 0:
+            return
+        import struct
+
+        blob = struct.pack(f"{arr.size}f", *arr.tolist())
+        cols = ["rowid", "embedding", *metadata.keys()]
+        placeholders = ", ".join("?" for _ in cols)
+        try:
+            conn.execute(f"DELETE FROM {table} WHERE rowid = ?", (rowid,))
+            conn.execute(
+                f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({placeholders})",
+                (rowid, blob, *metadata.values()),
+            )
+        except sqlite3.Error as exc:
+            # Skip silently when embedding width differs from an existing vec0 virtual table.
+            logger.debug("Skipped vec0 write due to dimension mismatch", table=table, error=str(exc))
 
     # ------------------------------------------------------------------ #
     # Backup and WAL Checkpoint
@@ -534,11 +663,15 @@ class DatabaseManager:
             with self._read() as conn:
                 if active_columns is not None:
                     rows = conn.execute(
-                        "SELECT query, columns, code, embedding FROM semantic_cache WHERE schema_hash = ?",
+                        "SELECT query, columns, code, embedding, COALESCE(encoder_id, '') AS encoder_id"
+                        " FROM semantic_cache WHERE schema_hash = ?",
                         (self._schema_hash(active_columns),),
                     ).fetchall()
                 else:
-                    rows = conn.execute("SELECT query, columns, code, embedding FROM semantic_cache").fetchall()
+                    rows = conn.execute(
+                        "SELECT query, columns, code, embedding, COALESCE(encoder_id, '') AS encoder_id"
+                        " FROM semantic_cache"
+                    ).fetchall()
 
                 return [
                     {
@@ -546,6 +679,7 @@ class DatabaseManager:
                         "columns": json.loads(row["columns"]),
                         "code": row["code"],
                         "embedding": self._deserialize_vector(row["embedding"]),
+                        "encoder_id": row["encoder_id"],
                     }
                     for row in rows
                 ]
@@ -553,20 +687,40 @@ class DatabaseManager:
             logger.error("Failed to fetch semantic cache from database", error=str(e))
             return []
 
-    def save_cache_entry(self, query: str, columns: list[str], code: str, embedding: np.ndarray):
+    def save_cache_entry(
+        self,
+        query: str,
+        columns: list[str],
+        code: str,
+        embedding: np.ndarray,
+        *,
+        encoder_id: str = "",
+    ):
         try:
+            normalized = query.strip().lower()
+            schema_hash = self._schema_hash(columns)
             with self._write() as conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO semantic_cache (query, schema_hash, columns, code, embedding)"
-                    " VALUES (?, ?, ?, ?, ?)",
+                cursor = conn.execute(
+                    "INSERT OR REPLACE INTO semantic_cache (query, schema_hash, columns, code, embedding, encoder_id)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        query.strip().lower(),
-                        self._schema_hash(columns),
+                        normalized,
+                        schema_hash,
                         json.dumps(columns),
                         code,
                         self._serialize_vector(embedding),
+                        encoder_id,
                     ),
                 )
+                rowid = int(cursor.lastrowid or 0)
+                if rowid:
+                    self._upsert_vec_row(
+                        conn,
+                        "vec_semantic_cache",
+                        rowid,
+                        embedding,
+                        {"cache_key": f"{normalized}|{schema_hash}", "encoder_id": encoder_id},
+                    )
         except Exception as e:
             logger.error("Failed to save semantic cache entry", error=str(e))
 
@@ -602,7 +756,10 @@ class DatabaseManager:
     def get_trajectory_entries(self, active_columns: list[str] | None = None) -> list[dict[str, Any]]:
         try:
             with self._read() as conn:
-                base = "SELECT instruction, columns, failed_code, error_message, corrected_code, embedding FROM trajectories"
+                base = (
+                    "SELECT instruction, columns, failed_code, error_message, corrected_code, embedding,"
+                    " COALESCE(encoder_id, '') AS encoder_id FROM trajectories"
+                )
                 if active_columns is not None:
                     rows = conn.execute(
                         f"{base} WHERE schema_hash = ?", (self._schema_hash(active_columns),)
@@ -618,6 +775,7 @@ class DatabaseManager:
                         "error_message": row["error_message"],
                         "corrected_code": row["corrected_code"],
                         "embedding": self._deserialize_vector(row["embedding"]),
+                        "encoder_id": row["encoder_id"],
                     }
                     for row in rows
                 ]
@@ -633,13 +791,15 @@ class DatabaseManager:
         error_message: str,
         corrected_code: str,
         embedding: np.ndarray | None,
+        *,
+        encoder_id: str = "",
     ):
         try:
             with self._write() as conn:
-                conn.execute(
+                cursor = conn.execute(
                     "INSERT INTO trajectories"
-                    " (instruction, schema_hash, columns, failed_code, error_message, corrected_code, embedding)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    " (instruction, schema_hash, columns, failed_code, error_message, corrected_code, embedding, encoder_id)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         instruction.strip().lower(),
                         self._schema_hash(columns),
@@ -648,8 +808,18 @@ class DatabaseManager:
                         error_message,
                         corrected_code,
                         self._serialize_vector(embedding) if embedding is not None else None,
+                        encoder_id,
                     ),
                 )
+                rowid = int(cursor.lastrowid or 0)
+                if rowid and embedding is not None:
+                    self._upsert_vec_row(
+                        conn,
+                        "vec_trajectories",
+                        rowid,
+                        embedding,
+                        {"session_id": "", "encoder_id": encoder_id, "policy_scope": ""},
+                    )
         except Exception as e:
             logger.error("Failed to save trajectory memory", error=str(e))
 
@@ -885,16 +1055,36 @@ class DatabaseManager:
     # ------------------------------------------------------------------ #
     # Working Memory
     # ------------------------------------------------------------------ #
-    def get_memories(self, session_id: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
+    def get_memories(
+        self,
+        session_id: str | None = None,
+        limit: int | None = None,
+        *,
+        policy_scope: str | None = None,
+        project_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         try:
             with self._read() as conn:
                 sql = (
-                    "SELECT timestamp, session_id, instruction, plan, code, result, meta, embedding FROM working_memory"
+                    "SELECT id, timestamp, session_id, instruction, plan, code, result, meta, embedding,"
+                    " COALESCE(encoder_id, '') AS encoder_id,"
+                    " COALESCE(project_id, '') AS project_id,"
+                    " COALESCE(policy_scope, '') AS policy_scope"
+                    " FROM working_memory"
                 )
+                clauses: list[str] = []
                 params: list[Any] = []
                 if session_id:
-                    sql += " WHERE session_id = ?"
+                    clauses.append("session_id = ?")
                     params.append(session_id)
+                if policy_scope is not None:
+                    clauses.append("COALESCE(policy_scope, '') = ?")
+                    params.append(policy_scope)
+                if project_id is not None:
+                    clauses.append("COALESCE(project_id, '') = ?")
+                    params.append(project_id)
+                if clauses:
+                    sql += " WHERE " + " AND ".join(clauses)
                 sql += " ORDER BY timestamp ASC"
                 if limit:
                     sql += " LIMIT ?"
@@ -913,7 +1103,10 @@ class DatabaseManager:
         try:
             with self._read() as conn:
                 sql = (
-                    "SELECT timestamp, session_id, instruction, plan, code, result, meta, embedding"
+                    "SELECT id, timestamp, session_id, instruction, plan, code, result, meta, embedding,"
+                    " COALESCE(encoder_id, '') AS encoder_id,"
+                    " COALESCE(project_id, '') AS project_id,"
+                    " COALESCE(policy_scope, '') AS policy_scope"
                     " FROM working_memory WHERE timestamp >= ?"
                 )
                 params: list[Any] = [cutoff]
@@ -965,6 +1158,7 @@ class DatabaseManager:
             logger.debug("Could not parse a row's stored meta column", error=str(exc))
         keys = row.keys()
         return {
+            "id": row["id"] if "id" in keys else None,
             "timestamp": row["timestamp"],
             "session_id": row["session_id"] if "session_id" in keys else None,
             "instruction": row["instruction"],
@@ -973,6 +1167,9 @@ class DatabaseManager:
             "result": row["result"],
             "meta": meta,
             "embedding": self._deserialize_vector(row["embedding"]) if "embedding" in keys else None,
+            "encoder_id": row["encoder_id"] if "encoder_id" in keys else "",
+            "project_id": row["project_id"] if "project_id" in keys else "",
+            "policy_scope": row["policy_scope"] if "policy_scope" in keys else "",
         }
 
     def save_memory(
@@ -985,13 +1182,18 @@ class DatabaseManager:
         meta: dict[str, Any] | None = None,
         session_id: str | None = None,
         embedding: np.ndarray | None = None,
+        *,
+        encoder_id: str = "",
+        project_id: str = "",
+        policy_scope: str = "",
     ):
         try:
             with self._write() as conn:
-                conn.execute(
+                cursor = conn.execute(
                     "INSERT INTO working_memory"
-                    " (timestamp, session_id, instruction, plan, code, result, meta, embedding)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    " (timestamp, session_id, instruction, plan, code, result, meta, embedding,"
+                    "  encoder_id, project_id, policy_scope)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         timestamp,
                         session_id,
@@ -1001,8 +1203,25 @@ class DatabaseManager:
                         result,
                         json.dumps(meta or {}),
                         self._serialize_vector(embedding) if embedding is not None else None,
+                        encoder_id,
+                        project_id,
+                        policy_scope,
                     ),
                 )
+                rowid = int(cursor.lastrowid or 0)
+                if rowid and embedding is not None:
+                    self._upsert_vec_row(
+                        conn,
+                        "vec_memories",
+                        rowid,
+                        embedding,
+                        {
+                            "session_id": session_id or "",
+                            "encoder_id": encoder_id,
+                            "project_id": project_id,
+                            "policy_scope": policy_scope,
+                        },
+                    )
         except Exception as e:
             logger.error("Failed to save working memory entry", error=str(e))
 
@@ -1041,17 +1260,34 @@ class DatabaseManager:
             logger.error("Failed to append chat message", error=str(e))
             return 0
 
-    def get_chat_messages(self, session_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    def get_chat_messages(
+        self,
+        session_id: str,
+        limit: int = 20,
+        *,
+        include_meta: bool = False,
+    ) -> list[dict[str, Any]]:
         try:
             with self._read() as conn:
                 rows = conn.execute(
-                    "SELECT role, content, timestamp, meta FROM chat_messages"
-                    " WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?",
+                    "SELECT id, role, content, timestamp, meta FROM chat_messages"
+                    " WHERE session_id = ? ORDER BY timestamp DESC, id DESC LIMIT ?",
                     (session_id, limit),
                 ).fetchall()
-                messages = [
-                    {"role": row["role"], "content": row["content"], "timestamp": row["timestamp"]} for row in rows
-                ]
+                messages: list[dict[str, Any]] = []
+                for row in rows:
+                    entry: dict[str, Any] = {
+                        "role": row["role"],
+                        "content": row["content"],
+                        "timestamp": row["timestamp"],
+                    }
+                    if include_meta:
+                        entry["id"] = row["id"]
+                        try:
+                            entry["meta"] = json.loads(row["meta"]) if row["meta"] else {}
+                        except (TypeError, ValueError):
+                            entry["meta"] = {}
+                    messages.append(entry)
                 messages.reverse()
                 return messages
         except Exception as e:
@@ -1117,6 +1353,11 @@ class DatabaseManager:
     def delete_session_data(self, session_id: str):
         try:
             with self._write() as conn:
+                if self._has_vec:
+                    conn.execute(
+                        "DELETE FROM vec_memories WHERE rowid IN (SELECT id FROM working_memory WHERE session_id = ?)",
+                        (session_id,),
+                    )
                 conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM working_memory WHERE session_id = ?", (session_id,))
                 conn.execute("DELETE FROM schema_registry WHERE session_id = ?", (session_id,))
@@ -1130,6 +1371,9 @@ class DatabaseManager:
                     (session_id,),
                 )
                 conn.execute("DELETE FROM workflow_runs WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM session_datasets WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM session_documents WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         except Exception as e:
             logger.error("Failed to delete session data", error=str(e))
 
@@ -1428,30 +1672,88 @@ class DatabaseManager:
         except Exception as e:
             logger.error("Failed to delete schema registry entry", error=str(e))
 
-    def vector_search(self, table: str, query_embedding: list[float], k: int = 10) -> list[tuple[int, float]]:
+    def vector_search(
+        self,
+        table: str,
+        query_embedding: list[float],
+        k: int = 10,
+        *,
+        session_id: str | None = None,
+        encoder_id: str | None = None,
+        policy_scope: str | None = None,
+    ) -> list[tuple[int, float]]:
         """KNN vector search using sqlite-vec, returns (rowid, distance) pairs."""
-        if not self._has_vec:
+        if not self._has_vec or table not in {"semantic_cache", "trajectories", "memories"}:
             return []  # caller falls back to in-memory ranking
         import struct
 
         blob = struct.pack(f"{len(query_embedding)}f", *query_embedding)
-        with self._read() as conn:
-            rows = conn.execute(
-                f"SELECT rowid, distance FROM vec_{table} WHERE embedding MATCH ? AND k = ?",
-                (blob, k),
-            ).fetchall()
-        return [(r["rowid"], r["distance"]) for r in rows]
-
-    def fts_search(self, table: str, query: str, limit: int = 20) -> list[dict]:
-        """Full-text search using FTS5 BM25 ranking."""
+        clauses = ["embedding MATCH ?", "k = ?"]
+        params: list[Any] = [blob, k]
+        if session_id is not None and table in {"trajectories", "memories"}:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if encoder_id is not None:
+            clauses.append("encoder_id = ?")
+            params.append(encoder_id)
+        if policy_scope is not None and table in {"trajectories", "memories"}:
+            clauses.append("policy_scope = ?")
+            params.append(policy_scope)
         try:
             with self._read() as conn:
                 rows = conn.execute(
-                    f"SELECT rowid, rank FROM fts_{table} WHERE fts_{table} MATCH ? ORDER BY rank LIMIT ?",
-                    (query, limit),
+                    f"SELECT rowid, distance FROM vec_{table} WHERE {' AND '.join(clauses)}",
+                    tuple(params),
                 ).fetchall()
+            return [(r["rowid"], r["distance"]) for r in rows]
+        except sqlite3.Error as exc:
+            logger.debug("sqlite-vec search fell back to in-memory ranking", table=table, error=str(exc))
+            return []
+
+    def fts_search(
+        self,
+        table: str,
+        query: str,
+        limit: int = 20,
+        *,
+        session_id: str | None = None,
+        policy_scope: str | None = None,
+    ) -> list[dict]:
+        """Full-text search using FTS5 BM25 ranking with safe token fallback and optional scope filter."""
+        import re
+
+        if table not in {"trajectories", "memories"}:
+            return []
+        tokens = re.findall(r"[A-Za-z0-9_]{2,}", query or "")
+        safe_query = " OR ".join(f'"{tok}"' for tok in tokens[:16]) if tokens else ""
+        if not safe_query:
+            return []
+        try:
+            with self._read() as conn:
+                if table == "memories":
+                    clauses = ["fts_memories MATCH ?"]
+                    params: list[Any] = [safe_query]
+                    if session_id:
+                        clauses.append("m.session_id = ?")
+                        params.append(session_id)
+                    if policy_scope is not None:
+                        clauses.append("COALESCE(m.policy_scope, '') = ?")
+                        params.append(policy_scope)
+                    params.append(limit)
+                    rows = conn.execute(
+                        "SELECT fts_memories.rowid AS rowid, fts_memories.rank AS rank"
+                        " FROM fts_memories JOIN working_memory m ON m.id = fts_memories.rowid"
+                        f" WHERE {' AND '.join(clauses)} ORDER BY rank LIMIT ?",
+                        tuple(params),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT rowid, rank FROM fts_trajectories WHERE fts_trajectories MATCH ? ORDER BY rank LIMIT ?",
+                        (safe_query, limit),
+                    ).fetchall()
             return [{"rowid": r["rowid"], "score": -r["rank"]} for r in rows]
-        except Exception:
+        except Exception as exc:
+            logger.debug("FTS5 search failed", table=table, error=str(exc))
             return []
 
     # ------------------------------------------------------------------ #
@@ -1676,6 +1978,314 @@ class DatabaseManager:
                 return nodes
         except Exception as e:
             logger.error("Failed to list workflow nodes", run_id=run_id, error=str(e))
+            return []
+
+    # ------------------------------------------------------------------ #
+    # Durable Sessions & Immutable Data/Document Generations
+    # ------------------------------------------------------------------ #
+    def upsert_session(
+        self,
+        session_id: str,
+        *,
+        created_at: float,
+        last_seen: float,
+        active_dataset: str | None,
+        data_mode: str,
+        data_policy: dict[str, Any],
+        models: dict[str, Any],
+        status: str = "active",
+    ) -> None:
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO sessions (id, created_at, last_seen, active_dataset, data_mode, data_policy, models, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        last_seen = excluded.last_seen,
+                        active_dataset = excluded.active_dataset,
+                        data_mode = excluded.data_mode,
+                        data_policy = excluded.data_policy,
+                        models = excluded.models,
+                        status = excluded.status
+                    """,
+                    (
+                        session_id,
+                        created_at,
+                        last_seen,
+                        active_dataset,
+                        data_mode,
+                        json.dumps(data_policy),
+                        json.dumps(models),
+                        status,
+                    ),
+                )
+        except Exception as e:
+            logger.error("Failed to persist session record", session_id=session_id, error=str(e))
+
+    def set_session_status(self, session_id: str, status: str, *, last_seen: float | None = None) -> None:
+        try:
+            with self._write() as conn:
+                if last_seen is not None:
+                    conn.execute(
+                        "UPDATE sessions SET status = ?, last_seen = ? WHERE id = ?",
+                        (status, last_seen, session_id),
+                    )
+                else:
+                    conn.execute("UPDATE sessions SET status = ? WHERE id = ?", (status, session_id))
+        except Exception as e:
+            logger.error("Failed to update session status", session_id=session_id, error=str(e))
+
+    def get_session_record(self, session_id: str) -> dict[str, Any] | None:
+        try:
+            with self._read() as conn:
+                row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+                if row is None:
+                    return None
+                return {
+                    "id": row["id"],
+                    "created_at": row["created_at"],
+                    "last_seen": row["last_seen"],
+                    "active_dataset": row["active_dataset"],
+                    "data_mode": row["data_mode"],
+                    "data_policy": json.loads(row["data_policy"] or "{}"),
+                    "models": json.loads(row["models"] or "{}"),
+                    "status": row["status"],
+                }
+        except Exception as e:
+            logger.error("Failed to fetch session record", session_id=session_id, error=str(e))
+            return None
+
+    def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        try:
+            with self._read() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT s.*,
+                        (SELECT COUNT(*) FROM session_datasets d WHERE d.session_id = s.id AND d.removed_at IS NULL) AS dataset_count,
+                        (SELECT COUNT(*) FROM session_documents doc WHERE doc.session_id = s.id AND doc.removed_at IS NULL) AS document_count,
+                        (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
+                    FROM sessions s
+                    ORDER BY s.last_seen DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+                return [
+                    {
+                        "session_id": row["id"],
+                        "created_at": row["created_at"],
+                        "last_seen": row["last_seen"],
+                        "active_dataset": row["active_dataset"],
+                        "data_mode": row["data_mode"],
+                        "status": row["status"],
+                        "dataset_count": int(row["dataset_count"] or 0),
+                        "document_count": int(row["document_count"] or 0),
+                        "message_count": int(row["message_count"] or 0),
+                    }
+                    for row in rows
+                ]
+        except Exception as e:
+            logger.error("Failed to list durable sessions", error=str(e))
+            return []
+
+    def next_dataset_generation(self, session_id: str, name: str) -> int:
+        try:
+            with self._read() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(generation), 0) AS max_gen FROM session_datasets WHERE session_id = ? AND name = ?",
+                    (session_id, name),
+                ).fetchone()
+                return int(row["max_gen"] or 0) + 1
+        except Exception:
+            return 1
+
+    def save_dataset_generation(
+        self,
+        *,
+        generation_id: str,
+        session_id: str,
+        name: str,
+        table_key: str,
+        generation: int,
+        content_hash: str,
+        row_count: int,
+        col_count: int,
+        source_format: str,
+        origin: str,
+        artifact_path: str,
+        catalog: dict[str, Any],
+        profile: dict[str, Any],
+        loaded_at: float,
+    ) -> None:
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "UPDATE session_datasets SET removed_at = ? WHERE session_id = ? AND name = ? AND removed_at IS NULL",
+                    (loaded_at, session_id, name),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO session_datasets
+                        (id, session_id, name, table_key, generation, content_hash, row_count, col_count,
+                         source_format, origin, artifact_path, catalog, profile, loaded_at, removed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    ON CONFLICT(id) DO UPDATE SET
+                        artifact_path = excluded.artifact_path,
+                        catalog = excluded.catalog,
+                        profile = excluded.profile,
+                        removed_at = NULL
+                    """,
+                    (
+                        generation_id,
+                        session_id,
+                        name,
+                        table_key,
+                        generation,
+                        content_hash,
+                        row_count,
+                        col_count,
+                        source_format,
+                        origin,
+                        artifact_path,
+                        json.dumps(catalog),
+                        json.dumps(profile),
+                        loaded_at,
+                    ),
+                )
+        except Exception as e:
+            logger.error("Failed to save dataset generation", session_id=session_id, name=name, error=str(e))
+
+    def mark_dataset_removed(self, session_id: str, name: str, *, removed_at: float | None = None) -> None:
+        ts = time.time() if removed_at is None else removed_at
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "UPDATE session_datasets SET removed_at = ? WHERE session_id = ? AND name = ? AND removed_at IS NULL",
+                    (ts, session_id, name),
+                )
+        except Exception as e:
+            logger.error("Failed to mark dataset removed", session_id=session_id, name=name, error=str(e))
+
+    def list_active_dataset_generations(self, session_id: str) -> list[dict[str, Any]]:
+        try:
+            with self._read() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM session_datasets WHERE session_id = ? AND removed_at IS NULL ORDER BY loaded_at ASC, generation ASC",
+                    (session_id,),
+                ).fetchall()
+                return [
+                    {
+                        "id": row["id"],
+                        "session_id": row["session_id"],
+                        "name": row["name"],
+                        "table_key": row["table_key"],
+                        "generation": row["generation"],
+                        "content_hash": row["content_hash"],
+                        "row_count": row["row_count"],
+                        "col_count": row["col_count"],
+                        "source_format": row["source_format"],
+                        "origin": row["origin"],
+                        "artifact_path": row["artifact_path"],
+                        "catalog": json.loads(row["catalog"] or "{}"),
+                        "profile": json.loads(row["profile"] or "{}"),
+                        "loaded_at": row["loaded_at"],
+                    }
+                    for row in rows
+                ]
+        except Exception as e:
+            logger.error("Failed to list active dataset generations", session_id=session_id, error=str(e))
+            return []
+
+    def next_document_generation(self, session_id: str, name: str) -> int:
+        try:
+            with self._read() as conn:
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(generation), 0) AS max_gen FROM session_documents WHERE session_id = ? AND name = ?",
+                    (session_id, name),
+                ).fetchone()
+                return int(row["max_gen"] or 0) + 1
+        except Exception:
+            return 1
+
+    def save_document_generation(
+        self,
+        *,
+        generation_id: str,
+        session_id: str,
+        name: str,
+        generation: int,
+        content_hash: str,
+        source_format: str,
+        text: str,
+        chunks: list[dict[str, Any]],
+        loaded_at: float,
+    ) -> None:
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "UPDATE session_documents SET removed_at = ? WHERE session_id = ? AND name = ? AND removed_at IS NULL",
+                    (loaded_at, session_id, name),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO session_documents
+                        (id, session_id, name, generation, content_hash, source_format, text, chunks_json, loaded_at, removed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    ON CONFLICT(id) DO UPDATE SET
+                        text = excluded.text,
+                        chunks_json = excluded.chunks_json,
+                        removed_at = NULL
+                    """,
+                    (
+                        generation_id,
+                        session_id,
+                        name,
+                        generation,
+                        content_hash,
+                        source_format,
+                        text,
+                        json.dumps(chunks),
+                        loaded_at,
+                    ),
+                )
+        except Exception as e:
+            logger.error("Failed to save document generation", session_id=session_id, name=name, error=str(e))
+
+    def mark_document_removed(self, session_id: str, name: str, *, removed_at: float | None = None) -> None:
+        ts = time.time() if removed_at is None else removed_at
+        try:
+            with self._write() as conn:
+                conn.execute(
+                    "UPDATE session_documents SET removed_at = ? WHERE session_id = ? AND name = ? AND removed_at IS NULL",
+                    (ts, session_id, name),
+                )
+        except Exception as e:
+            logger.error("Failed to mark document removed", session_id=session_id, name=name, error=str(e))
+
+    def list_active_document_generations(self, session_id: str) -> list[dict[str, Any]]:
+        try:
+            with self._read() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM session_documents WHERE session_id = ? AND removed_at IS NULL ORDER BY loaded_at ASC, generation ASC",
+                    (session_id,),
+                ).fetchall()
+                return [
+                    {
+                        "id": row["id"],
+                        "session_id": row["session_id"],
+                        "name": row["name"],
+                        "generation": row["generation"],
+                        "content_hash": row["content_hash"],
+                        "source_format": row["source_format"],
+                        "text": row["text"],
+                        "chunks": json.loads(row["chunks_json"] or "[]"),
+                        "loaded_at": row["loaded_at"],
+                    }
+                    for row in rows
+                ]
+        except Exception as e:
+            logger.error("Failed to list active document generations", session_id=session_id, error=str(e))
             return []
 
 

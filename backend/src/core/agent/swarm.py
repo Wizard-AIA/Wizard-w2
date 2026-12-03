@@ -169,17 +169,26 @@ class SubagentManager:
         if requested <= 1:
             return 1
         try:
+            from src.core.embeddings import embedding_service
             from src.core.llm import llm_provider
+            from src.core.llm.admission import endpoint_admission
 
-            providers = {
+            providers: set[str | None] = {
                 session.models.provider_for("manager"),
                 session.models.provider_for("worker"),
                 session.models.provider_for("vision"),
             }
+            resolved_embed = embedding_service.resolved_remote()
+            if resolved_embed is not None:
+                providers.add(resolved_embed[0])
+
+            effective = requested
             for provider_name in providers:
                 plan = llm_provider.resident_plan(provider_name)
-                if plan is not None and not plan.co_resident:
-                    return 1
+                if plan is not None:
+                    cap = endpoint_admission.capacity_for(provider_name, co_resident=plan.co_resident)
+                    effective = min(effective, cap)
+            return max(1, effective)
         except Exception as exc:
             # Fall back to the caller's requested concurrency when local-provider inspection fails.
             logger.debug("Could not inspect resident model concurrency; using requested bound", error=str(exc))

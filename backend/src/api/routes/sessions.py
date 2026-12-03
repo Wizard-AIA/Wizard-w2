@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from src.api.deps import SESSION_HEADER, get_session, require_api_key
 from src.api.schemas import ReportResponse, SessionResponse
@@ -12,6 +12,25 @@ from src.core.session import Session, session_manager
 
 
 router = APIRouter(prefix="/api", tags=["session"], dependencies=[Depends(require_api_key)])
+
+
+@router.get("/sessions", dependencies=[Depends(require_api_key)])
+async def list_sessions(limit: int = 50) -> dict:
+    """Lists durable registered sessions ordered by most recent activity."""
+    return {"sessions": session_manager.list_sessions(limit=max(1, min(int(limit), 200)))}
+
+
+@router.post("/sessions/{session_id}/resume", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
+async def resume_session(session_id: str, response: Response) -> SessionResponse:
+    """Rehydrates a durable or runtime-evicted session without minting a new id."""
+    session = session_manager.resume(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found or expired. Create a new session and re-upload your data.",
+        )
+    response.headers[SESSION_HEADER] = session.id
+    return SessionResponse(**session.describe())
 
 
 @router.post("/session", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
