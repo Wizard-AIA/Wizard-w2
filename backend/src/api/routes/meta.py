@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -340,17 +341,19 @@ async def server_config() -> ServerConfig:
     )
 
 
+def _env_file_path() -> Path:
+    """The .env that settings changed in the UI are written back to.
+
+    ``BASE_DIR`` is the backend directory, whose ``.env`` the loader reads both
+    from there and from the repository root, so it is also where one is created.
+    """
+    candidates = [settings.BASE_DIR / ".env", Path.cwd() / "backend" / ".env", Path.cwd() / ".env"]
+    return next((path for path in candidates if path.is_file()), candidates[0])
+
+
 def _persist_env_file(updates: dict[str, str]) -> None:
     """Safely updates or appends key-value pairs in the .env file."""
-    from pathlib import Path
-
-    env_paths = [
-        settings.BASE_DIR / "backend" / ".env",
-        settings.BASE_DIR / ".env",
-        Path.cwd() / "backend" / ".env",
-        Path.cwd() / ".env",
-    ]
-    target_path = next((p for p in env_paths if p.is_file()), env_paths[0])
+    target_path = _env_file_path()
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     lines: list[str] = []

@@ -226,6 +226,18 @@ def loaded_session(session: Session, simple_df: pd.DataFrame) -> Session:
 
 
 @pytest.fixture(autouse=True)
+def _never_write_the_developers_env_file(monkeypatch):
+    """Settings changed through the API are written to ``.env``.
+
+    Unredirected, a test run rewrote the developer's ``backend/.env``: it turned
+    the host sandbox and the schema-only default off and left them off.
+    """
+    from src.api.routes import meta
+
+    monkeypatch.setattr(meta, "_env_file_path", lambda: TEST_CONFIG_DIR / ".env")
+
+
+@pytest.fixture(autouse=True)
 def _never_reach_a_package_index(monkeypatch):
     """Stops an approved `library_install` gate from running a real `pip`.
 

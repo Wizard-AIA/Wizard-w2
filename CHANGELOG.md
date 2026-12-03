@@ -92,6 +92,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Running the test suite rewrote `backend/.env`, leaving the host sandbox and the
+  schema-only default switched off. If you have run it from a checkout, check
+  `EXECUTION_BACKEND`, `DATA_SCHEMA_ONLY` and `DATA_MODE` there.
+- Saving a setting with no `.env` present created `backend/backend/.env`, which
+  was not read when Wizard started from the repository root.
 - A percentage written from a printed fraction (`0.85` as 85%) was flagged as a
   figure that appears in no output.
 - The planner and coder are now told when a loaded table repeats whole rows, so
