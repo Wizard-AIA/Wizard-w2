@@ -34,7 +34,7 @@ import pandas as pd
 
 from src.config import settings
 from src.core.agent.consent import consent_broker
-from src.core.data_mode import DataPolicy, normalize as normalize_data_mode
+from src.core.data_mode import DataPolicy, check_provider, normalize as normalize_data_mode
 from src.core.database import db_mgr
 from src.core.execution import CodeExecutor, isolation_for
 from src.core.infra.session_bus import session_bus
@@ -137,6 +137,21 @@ class DatasetHandle:
         }
 
 
+def _configured_role_provider(role: str) -> str | None:
+    """``WORKER_PROVIDER`` / ``VISION_PROVIDER``, as the session's own choice.
+
+    Seeded into the session rather than resolved at call time, so redaction,
+    budgets and the usage ledger all see where the prompt really goes. One the
+    data mode forbids is left unset instead of failing every turn.
+    """
+    provider = getattr(settings, f"{role.upper()}_PROVIDER", "")
+    if not provider or check_provider(
+        settings.data_mode, provider, role, base_url=settings.provider_root_url(provider)
+    ):
+        return None
+    return provider
+
+
 @dataclass
 class ModelPreferences:
     """User-selected models. ``None`` means "use the configured default".
@@ -152,8 +167,8 @@ class ModelPreferences:
     vision: str | None = None
     temperature: float | None = None
     manager_provider: str | None = None
-    worker_provider: str | None = None
-    vision_provider: str | None = None
+    worker_provider: str | None = field(default_factory=lambda: _configured_role_provider("worker"))
+    vision_provider: str | None = field(default_factory=lambda: _configured_role_provider("vision"))
 
     def model_for(self, role: str) -> str | None:
         return getattr(self, role, None)

@@ -583,7 +583,38 @@ def test_switching_to_local_only_drops_a_pinned_cloud_role(client) -> None:
 
     client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers)
     models = client.get("/api/session", headers=headers).json()["models"]
-    assert models["manager_provider"] is None
+    assert models["manager_provider"] == "ollama"
+    assert models["manager"] is None
+
+
+def test_switching_to_local_only_fails_before_mutation_without_a_local_provider(client, monkeypatch) -> None:
+    from src.config import settings
+
+    session_id = client.post("/api/session").json()["session_id"]
+    headers = {"X-Session-Id": session_id}
+    client.post("/api/data-mode", json={"mode": "hybrid"}, headers=headers)
+    monkeypatch.setattr(settings, "API_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "https://remote.example/ollama")
+    monkeypatch.setattr(settings, "LMSTUDIO_BASE_URL", "https://remote.example/lmstudio")
+
+    response = client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers)
+
+    assert response.status_code == 409
+    assert "no local provider is available" in response.json()["detail"]
+    assert client.get("/api/data-mode", headers=headers).json()["mode"] == "hybrid"
+
+
+def test_config_rejects_local_only_before_mutation_without_a_local_provider(client, monkeypatch) -> None:
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "API_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "https://remote.example/ollama")
+    monkeypatch.setattr(settings, "LMSTUDIO_BASE_URL", "https://remote.example/lmstudio")
+
+    response = client.post("/api/config", json={"data_mode": "local-only"})
+
+    assert response.status_code == 409
+    assert "no local provider is available" in response.json()["detail"]
 
 
 def test_a_forbidden_provider_is_refused_when_it_is_chosen(client) -> None:

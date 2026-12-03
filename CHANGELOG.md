@@ -69,6 +69,12 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Small local models finish.** Models of 4B or less use the compact loop, are
+  capped at 1,024 output tokens and run with Ollama thinking off. Switching to
+  `local-only` moves cloud-bound roles to a local provider, or is refused.
+- **`WORKER_PROVIDER` and `VISION_PROVIDER`** run those roles on another provider,
+  and redaction follows them there.
+- **Cloud outages fail in seconds.** Clients retry once, and a 503/504 says so.
 - **CLI against a running backend.** `run`, `run-follow`, `sessions`, `workflow`
   and `status --url` work outside a checkout, flags may follow a verb or ID
   (`sessions list --json`), and `status` honours `--url` and `WIZARD_API_URL`.

@@ -87,13 +87,34 @@ class ModelSpec:
         )
 
 
+#: One retry rides out a per-minute rate limit or a blip. The client default
+#: turned a provider outage into a minute and a half of silence.
+_CLOUD_RETRIES = 1
+
+
 class LLMUnavailableError(RuntimeError):
     """Raised when no client could be constructed for a request."""
+
+
+def is_small_model(model: str) -> bool:
+    """Whether the model's name tags it as 4B parameters or fewer."""
+    return bool(_SMALL_MODEL.search(model.lower()))
+
+
+_SMALL_MODEL = re.compile(r"(?:^|[-_:])(?:0?\.\d+|[1-4](?:\.\d+)?)b(?:$|[-_:])")
+#: A gateway status, not any number that happens to read 503 or 504.
+_GATEWAY_STATUS = re.compile(r"(?:error code|status(?: code)?)\W{0,3}50[34]\b|\b50[34] (?:service|gateway)", re.I)
 
 
 def clean_llm_error_message(err: Exception | str, provider: str = "", model: str = "") -> str:
     """Formats raw LLM exceptions, HTTP 429 quota errors, and API gateway responses into clean messages."""
     raw = str(err).strip()
+    if _GATEWAY_STATUS.search(raw):
+        label = provider or "The model provider"
+        return (
+            f"{label} is temporarily unavailable while handling '{model or 'the selected model'}'. "
+            "The request was not retried further; try again shortly."
+        )
     # 429 / Quota / Rate Limit
     if "429" in raw or "quota" in raw.lower() or "resource_exhausted" in raw.lower() or "rate limit" in raw.lower():
         retry_match = re.search(r"[Pp]lease retry in ([\d\.]+[s|m]?)", raw)
@@ -255,11 +276,20 @@ class LLMProvider:
         if refusal:
             raise DataModeViolation(refusal)
 
+        resolved_model = (model or self.default_model_for(role, resolved_provider)).strip()
+        requested_tokens = max_tokens or settings.MAX_TOKENS
+        # Small local models can spend most of a request on long output that the
+        # compact loop will not use. Bound them even when a caller supplies the
+        # process-wide ceiling instead of a purpose-specific budget. Fast calls
+        # use the same cap.
+        if resolved_provider in LOCAL_PROVIDERS and is_small_model(resolved_model):
+            requested_tokens = min(requested_tokens, 1024)
+
         return ModelSpec(
             provider=resolved_provider,
-            model=(model or self.default_model_for(role, resolved_provider)).strip(),
+            model=resolved_model,
             temperature=settings.TEMPERATURE if temperature is None else float(temperature),
-            max_tokens=max_tokens or settings.MAX_TOKENS,
+            max_tokens=requested_tokens,
             num_ctx=settings.LLM_NUM_CTX,
             keep_alive=self.keep_alive_for(resolved_provider),
             api_style=style,
@@ -510,6 +540,10 @@ class LLMProvider:
                     model=spec.model,
                     base_url=spec.base_url or settings.OLLAMA_BASE_URL,
                     **generation.values,
+                    # A small thinking model spends its whole allowance and
+                    # context on hidden reasoning and never answers. Larger
+                    # ones keep their default.
+                    **({"reasoning": False} if is_small_model(spec.model) else {}),
                     num_thread=settings.LLM_NUM_THREAD,
                     repeat_penalty=1.1,
                     # The manager and worker alternate every iteration, so an
@@ -550,6 +584,7 @@ class LLMProvider:
                     "base_url": spec.base_url or None,
                     "api_key": spec.api_key or None,
                     **generation.values,
+                    "max_retries": _CLOUD_RETRIES,
                 }
                 return ChatAnthropic(**anthropic_kwargs)
 
@@ -584,6 +619,7 @@ class LLMProvider:
                 "base_url": spec.base_url or None,
                 "api_key": spec.api_key or "not-required",
                 **generation.values,
+                "max_retries": _CLOUD_RETRIES,
             }
             return ChatOpenAI(**openai_kwargs)
         except LLMUnavailableError:

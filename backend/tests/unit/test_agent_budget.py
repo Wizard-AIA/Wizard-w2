@@ -23,6 +23,8 @@ from src.config import TIER_BUDGETS, Settings, settings, tier_for_parameter_size
         ("0.5B", "compact"),
         ("3B", "compact"),
         ("3.8B", "compact"),
+        ("4B", "compact"),
+        ("4.0B", "compact"),
         ("7B", "balanced"),
         ("8B", "balanced"),
         ("14B", "balanced"),

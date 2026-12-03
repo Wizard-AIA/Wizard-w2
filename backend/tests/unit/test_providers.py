@@ -12,9 +12,11 @@ from typing import Any
 import pytest
 
 from src.config import PROVIDERS, settings
+from src.core.agent.orchestrator import AnalysisOrchestrator
 from src.core.llm import LLMRole, llm_provider
-from src.core.llm.provider import LLMProvider, LLMUnavailableError
+from src.core.llm.provider import LLMProvider, LLMUnavailableError, clean_llm_error_message, is_small_model
 from src.core.llm.registry import ModelRegistry, classify
+from src.core.session import session_manager
 
 
 # --------------------------------------------------------------------------- #
@@ -84,6 +86,58 @@ def test_resolve_without_a_provider_uses_the_default() -> None:
     assert spec.provider == settings.API_PROVIDER
 
 
+def test_a_new_session_routes_roles_to_their_configured_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "API_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "WORKER_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "DATA_MODE", "hybrid")
+    monkeypatch.setattr(settings, "DATA_SCHEMA_ONLY", True)
+    session = session_manager.create()
+    try:
+        assert session.models.worker_provider == "gemini"
+        assert session.models.manager_provider is None
+        # The redaction decision must follow the worker to the cloud, not the
+        # local default.
+        assert AnalysisOrchestrator._redact_for(session, "worker") is True
+        assert AnalysisOrchestrator._redact_for(session, "manager") is False
+    finally:
+        session_manager.drop(session.id)
+
+
+def test_a_role_provider_the_data_mode_forbids_is_not_seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "WORKER_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "DATA_MODE", "local-only")
+    session = session_manager.create()
+    try:
+        assert session.models.worker_provider is None
+    finally:
+        session_manager.drop(session.id)
+
+
+@pytest.mark.parametrize("model", ["qwen3:4b", "llama3.2:3b-instruct-q4_K_M", "smollm:0.5b"])
+def test_small_models_are_recognised(model: str) -> None:
+    assert is_small_model(model)
+
+
+@pytest.mark.parametrize("model", ["qwen3:8b", "gemma3:12b", "llama3.1:70b", "gemini-2.5-flash"])
+def test_larger_models_are_not_small(model: str) -> None:
+    assert not is_small_model(model)
+
+
+def test_a_503_elsewhere_in_a_message_is_not_an_outage() -> None:
+    message = clean_llm_error_message("context window exceeded: 503 tokens over", provider="gemini")
+    assert "temporarily unavailable" not in message
+
+
+def test_compact_model_caps_even_an_explicit_output_limit() -> None:
+    spec = llm_provider.resolve(LLMRole.WORKER, model="qwen3:4b", provider="ollama", max_tokens=4096)
+    assert spec.max_tokens == 1024
+
+
+def test_large_model_keeps_its_requested_output_limit() -> None:
+    spec = llm_provider.resolve(LLMRole.WORKER, model="qwen3:8b", provider="ollama", max_tokens=4096)
+    assert spec.max_tokens == 4096
+
+
 def test_ollama_spec_points_at_the_bare_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """ChatOllama builds its own paths; handing it a `/v1` base would break it."""
     monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434")
@@ -103,6 +157,22 @@ def test_unavailable_message_names_the_endpoint() -> None:
     spec = llm_provider.resolve(LLMRole.WORKER, model="mystery", provider="lmstudio")
     message = llm_provider._unavailable_message(spec)
     assert "lmstudio" in message and spec.base_url in message and "mystery" in message
+
+
+@pytest.mark.parametrize("status", [503, 504])
+def test_service_gateway_errors_are_actionable_without_raw_empty_body(status: int) -> None:
+    message = clean_llm_error_message(f"Error code: {status} - []", provider="gemini", model="qwen3:4b")
+    assert "temporarily unavailable" in message
+    assert "qwen3:4b" in message
+    assert "[]" not in message
+
+
+def test_zero_gemini_quota_is_not_presented_as_a_transient_rate_limit() -> None:
+    message = clean_llm_error_message(
+        "Error code: 429 - {'error': {'message': 'limit: 0 for free_tier'}}", provider="gemini"
+    )
+    assert "0 free-tier quota" in message
+    assert "switch to 'gemini-2.5-flash'" in message
 
 
 # --------------------------------------------------------------------------- #
@@ -508,6 +578,25 @@ def test_a_per_call_output_budget_reaches_the_client(monkeypatch) -> None:
     spec = provider.resolve(LLMRole.MANAGER, model="qwen2.5:3b", provider="ollama", max_tokens=512)
     provider._build_client(spec)
     assert captured["num_predict"] == 512
+    assert captured["reasoning"] is False
+
+
+def test_openai_compatible_clients_retry_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict = {}
+
+    class _FakeChatOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    import langchain_openai
+
+    monkeypatch.setattr(langchain_openai, "ChatOpenAI", _FakeChatOpenAI)
+    provider = LLMProvider()
+    spec = provider.resolve(LLMRole.MANAGER, model="gemini-2.5-flash", provider="gemini", data_mode="hybrid")
+
+    provider._build_client(spec)
+
+    assert captured["max_retries"] == 1
 
 
 def test_two_output_budgets_do_not_share_a_client() -> None:

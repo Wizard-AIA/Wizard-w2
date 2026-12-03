@@ -47,6 +47,7 @@ from src.core.ingest.loader import DatasetLoader
 from src.core.llm import llm_provider, model_registry, usage_ledger
 from src.core.llm.downloader import ProviderNotDownloadable, model_downloader
 from src.core.llm.reasoning import looks_like_reasoning_model
+from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.permissions import CATEGORIES, describe_profile, normalize as normalize_profile
 from src.core.security.sandbox import capability as sandbox_capability
 from src.core.session import Session, session_manager
@@ -536,16 +537,13 @@ async def update_server_config(
         env_updates["API_PROVIDER"] = payload.api_provider
 
     if payload.data_mode is not None:
+        _require_local_providers(payload.data_mode)
         settings.DATA_MODE = payload.data_mode
         os.environ["DATA_MODE"] = payload.data_mode
         env_updates["DATA_MODE"] = payload.data_mode
         for sess in list(session_manager._sessions.values()):
             sess.set_data_mode(payload.data_mode)
-            for role in ("manager", "worker", "vision"):
-                assigned = sess.models.provider_for(role)
-                if assigned and check_provider(sess.data_mode, assigned, role):
-                    setattr(sess.models, f"{role}_provider", None)
-                    setattr(sess.models, role, None)
+            _align_session_role_providers(sess, payload.data_mode)
 
     if payload.data_schema_only is not None:
         settings.DATA_SCHEMA_ONLY = payload.data_schema_only
@@ -651,6 +649,53 @@ def _data_mode_response(session: Session) -> DataModeResponse:
     )
 
 
+def _local_provider_for_role(role: str) -> str | None:
+    """Pick a configured local provider that passes the data-mode boundary."""
+    preferred = getattr(settings, f"{role.upper()}_PROVIDER", "")
+    candidates = (preferred, settings.API_PROVIDER, *sorted(LOCAL_PROVIDERS))
+    for provider in dict.fromkeys(filter(None, candidates)):
+        if provider in LOCAL_PROVIDERS and not check_provider(
+            "local-only", provider, role, base_url=settings.provider_root_url(provider)
+        ):
+            return provider
+    return None
+
+
+def _require_local_providers(mode: str | None) -> None:
+    if mode != "local-only":
+        return
+    unavailable = [role for role in ("manager", "worker", "vision") if _local_provider_for_role(role) is None]
+    if unavailable:
+        roles = ", ".join(unavailable)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot switch to local-only: no local provider is available for the {roles} role(s).",
+        )
+
+
+def _align_session_role_providers(session: Session, mode: str) -> None:
+    """Keep effective role assignments usable after a data-mode change."""
+    if mode != "local-only":
+        for role in ("manager", "worker", "vision"):
+            assigned = session.models.provider_for(role)
+            if assigned and check_provider(mode, assigned, role):
+                setattr(session.models, f"{role}_provider", None)
+                setattr(session.models, role, None)
+        return
+
+    for role in ("manager", "worker", "vision"):
+        assigned = session.models.provider_for(role) or settings.API_PROVIDER
+        if check_provider(mode, assigned, role, base_url=settings.provider_root_url(assigned)):
+            local_provider = _local_provider_for_role(role)
+            if local_provider is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot switch to local-only: no local provider is available for the {role} role.",
+                )
+            setattr(session.models, f"{role}_provider", local_provider)
+            setattr(session.models, role, None)
+
+
 @router.get("/api/data-mode", response_model=DataModeResponse, dependencies=[Depends(require_api_key)])
 async def get_data_mode(session: Session = Depends(get_session)) -> DataModeResponse:
     """What this session will and will not send anywhere."""
@@ -665,17 +710,14 @@ async def set_data_mode(request: DataModeRequest, session: Session = Depends(get
     under local-only would mean the next question failed instead of running, and
     the user would have to work out why.
     """
+    _require_local_providers(request.mode)
     if request.mode is not None:
         settings.DATA_MODE = request.mode
         os.environ["DATA_MODE"] = request.mode
         _persist_env_file({"DATA_MODE": request.mode})
         for sess in list(session_manager._sessions.values()):
             sess.set_data_mode(request.mode)
-            for role in ("manager", "worker", "vision"):
-                assigned = sess.models.provider_for(role)
-                if assigned and check_provider(sess.data_mode, assigned, role):
-                    setattr(sess.models, f"{role}_provider", None)
-                    setattr(sess.models, role, None)
+            _align_session_role_providers(sess, request.mode)
 
     if request.schema_only is not None:
         settings.DATA_SCHEMA_ONLY = request.schema_only

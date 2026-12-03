@@ -125,10 +125,10 @@ TIER_BUDGETS: dict[str, TierBudget] = {
     ),
 }
 
-# Below this many billions of parameters a model cannot be trusted to steer its
-# own multi-step investigation. The boundary is drawn between the 3B and 7B
-# classes because that is where instruction-following on structured action
-# selection becomes reliable enough to be worth the round-trip.
+# At or below this many billions of parameters, a model cannot be trusted to
+# steer its own multi-step investigation. The compact boundary includes 4B
+# models: the extra manager round-trips make them miss turn deadlines without
+# a corresponding improvement in structured action selection.
 COMPACT_MAX_PARAMS_B = 4.0
 FULL_MIN_PARAMS_B = 30.0
 
@@ -189,7 +189,7 @@ def tier_for_parameter_size(parameter_size: str | None) -> AgentTier:
         return "balanced"
     if billions <= 0:
         return "balanced"
-    if billions < COMPACT_MAX_PARAMS_B:
+    if billions <= COMPACT_MAX_PARAMS_B:
         return "compact"
     if billions >= FULL_MIN_PARAMS_B:
         return "full"
@@ -220,10 +220,14 @@ class Settings(BaseSettings):
     # models pulled would fail on the first request with an opaque error.
     MODEL_TYPE: Provider = "ollama"
     MODEL_NAME: str = ""
+    #: Optional provider override for the worker role. Empty follows API_PROVIDER.
+    WORKER_PROVIDER: Provider = ""
     WORKER_MODEL_NAME: str = ""
     #: Optional small local model used for metadata and other lightweight turns.
     #: Empty means the provider discovers a suitable installed model.
     FAST_MODEL_NAME: str = ""
+    #: Optional provider override for the vision role. Empty follows API_PROVIDER.
+    VISION_PROVIDER: Provider = ""
     VISION_MODEL_NAME: str = ""
     OLLAMA_BASE_URL: str = "http://host.docker.internal:11434"
     FEEDBACK_FILE: str = "feedback_data.json"
@@ -733,6 +737,14 @@ class Settings(BaseSettings):
     def _validate_provider(cls, value: str) -> str:
         cleaned = (value or "").strip().lower()
         if cleaned not in PROVIDERS:
+            raise ValueError(f"Unknown provider {value!r}. Known providers: {', '.join(PROVIDERS)}")
+        return cleaned
+
+    @field_validator("WORKER_PROVIDER", "VISION_PROVIDER")
+    @classmethod
+    def _validate_role_provider(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if cleaned and cleaned not in PROVIDERS:
             raise ValueError(f"Unknown provider {value!r}. Known providers: {', '.join(PROVIDERS)}")
         return cleaned
 

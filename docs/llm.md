@@ -64,10 +64,11 @@ arguments and reports what the provider cannot represent (`dropped`).
 | OpenAI-compatible (OpenAI, Gemini's compatible route, LM Studio, others) | `max_tokens` | Always this name. `langchain-openai` maps it to `max_completion_tokens` for the models that need that; choosing by model name here would only duplicate and eventually contradict it. `top_k` and `num_ctx` are dropped. |
 | Anthropic | `max_tokens_to_sample` | The alias of `ChatAnthropic.max_tokens`; the spelling this codebase used before v1.0.14. |
 
-Verified against the real clients: `langchain-ollama 1.1.0`, `langchain-openai`
-and `langchain-anthropic 1.7` (constructor fields probed, and the adapter
-payload builds each client in `test_generation.py`). Those two tests skip where
-the optional packages are not installed, so CI covers the payload shape only.
+Verified against the installed `langchain-ollama` client (constructor fields
+probed): it accepts `reasoning=False`, which disables Ollama thinking models'
+`<think>` output, and `num_predict`, which bounds generation. Constructor
+payload tests also cover `langchain-openai` and `langchain-anthropic` where
+installed.
 If a client renames a field, the call fails at construction; it does not
 silently drop the budget.
 
@@ -86,6 +87,22 @@ call.
 
 The Ollama client also sends `keep_alive` and a request timeout via
 `client_kwargs` — `ChatOllama` has no `timeout` field.
+
+Models named with a 4B-or-smaller parameter tag are assigned the compact tier
+(including exactly 4B), have `num_predict` capped at 1024, and run on Ollama
+with `reasoning=False`, so a small thinking model cannot spend its allowance on
+hidden reasoning. Larger models keep their defaults. OpenAI-compatible and
+Anthropic clients retry once (`max_retries=1`); a 503/504 then surfaces with a
+short message.
+
+`WORKER_PROVIDER` and `VISION_PROVIDER` optionally route those roles separately
+from `API_PROVIDER`; empty values inherit the default. They are seeded into each
+new session's own role selection, so redaction and usage follow the real
+destination. A value the data mode forbids is not seeded. Switching a session to
+`local-only` aligns cloud-bound role assignments to an allowed local provider
+and clears their model pins. If none is available, the switch is rejected with
+HTTP 409 before the mode changes. The `LLMProvider.resolve` data-mode check
+still rejects any remote provider assignment.
 
 ---
 
