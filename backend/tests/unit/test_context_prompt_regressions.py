@@ -52,3 +52,22 @@ def test_the_code_prompt_names_tables_the_way_the_sandbox_does(session) -> None:
     assert "tables['orders']" in prompt
     assert "keyed by filename" not in prompt
     assert list(session.tables) == ["orders"]
+
+
+def test_every_loaded_table_is_described_by_its_columns() -> None:
+    """The model never saw `signup_date`, so it used the first order date as signup."""
+    orders = pd.DataFrame({"account_id": ["a-secret"], "amount": [10]})
+    subscriptions = pd.DataFrame({"account_id": ["a-secret"], "signup_date": pd.to_datetime(["2026-01-02"])})
+    wide = pd.DataFrame({f"metric_{i}": [1] for i in range(60)})
+
+    context = generate_system_context(
+        orders,
+        tables={"orders": orders, "subscriptions": subscriptions, "wide": wide},
+        active_table_key="orders",
+        redact=True,
+    )
+
+    assert "`tables['subscriptions']` (1 rows): account_id (str), signup_date (datetime64" in context
+    assert "metric_39" in context and "metric_40 " not in context and "and 20 more" in context
+    assert "read_csv" not in context
+    assert "a-secret" not in context

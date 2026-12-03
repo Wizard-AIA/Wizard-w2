@@ -185,6 +185,29 @@ def _related_tables(query: str, session_id: str | None, active_columns: list[str
     return "\n".join(lines)
 
 
+#: Columns named per other table, so wide tables cannot swamp the prompt.
+_MAX_TABLE_COLUMNS = 40
+
+
+def _other_tables(
+    df: pd.DataFrame,
+    query: str,
+    session_id: str | None,
+    columns: list[str],
+    tables: dict[str, pd.DataFrame],
+    active_table_key: str | None,
+    redact: bool,
+) -> str:
+    """The loaded tables when there are several, else other files in the workspace.
+
+    Never both: the file list covered only some tables and told the model to
+    ``read_csv`` them, parquet included, around the frames already loaded.
+    """
+    if len(tables) < 2:
+        return _related_tables(query, session_id, columns)
+    return _multi_table_hint(df, tables, active_table_key, redact)
+
+
 def generate_system_context(
     df: pd.DataFrame,
     catalog: dict[str, Any] | None = None,
@@ -276,7 +299,7 @@ Shape: {len(df):,} rows x {len(df.columns)} columns.
 
 <semantic_types>
 {semantic_block}
-</semantic_types>{understanding_block}{_multi_table_hint(df, tables or {}, active_table_key, redact)}{_related_tables(query, session_id, columns)}
+</semantic_types>{understanding_block}{_other_tables(df, query, session_id, columns, tables or {}, active_table_key, redact)}
 </dataset_context>"""
 
 
@@ -291,8 +314,14 @@ def _multi_table_hint(
         return ""
     lines = ["\n<loaded_tables>", "Active table: `df`."]
     for key, frame in tables.items():
-        active_note = " (also available as `df`)" if key == active_table_key else ""
-        lines.append(f"- `tables[{key!r}]`{active_note}")
+        if key == active_table_key:
+            lines.append(f"- `tables[{key!r}]` (also available as `df`)")
+            continue
+        # Names and dtypes only. A join the model cannot see is one it will not make.
+        named = [f"{column} ({frame[column].dtype})" for column in frame.columns[:_MAX_TABLE_COLUMNS]]
+        if len(frame.columns) > _MAX_TABLE_COLUMNS:
+            named.append(f"and {len(frame.columns) - _MAX_TABLE_COLUMNS} more")
+        lines.append(f"- `tables[{key!r}]` ({len(frame):,} rows): {', '.join(named)}")
     for key, frame in tables.items():
         if key == active_table_key:
             continue
