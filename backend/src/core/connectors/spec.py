@@ -16,9 +16,13 @@ field to remember to strip.
 from __future__ import annotations
 
 import re
+import shlex
+import subprocess
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
+from importlib.util import find_spec
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
@@ -48,6 +52,29 @@ class ConnectorError(Exception):
         self.detail = detail
 
 
+#: Distributions that ship without their C library: the plain name installs a
+#: driver that then fails to import on a machine with no client libraries.
+_BINARY_DISTRIBUTIONS = {"psycopg": "psycopg[binary]", "psycopg2": "psycopg2-binary"}
+
+
+def install_command(distribution: str) -> str:
+    """The command that installs into the interpreter running this backend.
+
+    A CLI install lives in a ``uv venv``, which has no pip, so a bare
+    ``pip install`` there lands in some other Python and changes nothing.
+    """
+    package = _BINARY_DISTRIBUTIONS.get(distribution, distribution)
+    if find_spec("pip") is not None:
+        argv = [sys.executable, "-m", "pip", "install", package]
+    else:
+        argv = ["uv", "pip", "install", "--python", sys.executable, package]
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+
+
+def missing_driver_hint(module: str, distribution: str) -> str:
+    return f"Missing module '{module}'. Install it with: {install_command(distribution)}"
+
+
 class DriverMissing(ConnectorError):
     """The driver for this kind is not installed.
 
@@ -56,17 +83,18 @@ class DriverMissing(ConnectorError):
     Everything else is a fault to report.
     """
 
-    def __init__(self, kind: str, distribution: str):
-        super().__init__(
-            f"The driver for {kind} is not installed.",
-            detail=f"Install it with: pip install {distribution}",
-        )
+    def __init__(self, kind: str, missing_module: str, distribution: str | None = None):
+        package = distribution or missing_module
+        hint = missing_driver_hint(missing_module, package)
+        super().__init__(f"The driver module '{missing_module}' for {kind} is not installed.", detail=hint)
         self.kind = kind
-        self.distribution = distribution
+        self.missing_module = missing_module
+        self.distribution = package
+        self._install_hint = hint
 
     @property
     def install_hint(self) -> str:
-        return f"pip install {self.distribution}"
+        return self._install_hint
 
 
 def split_secret_from_dsn(dsn: str) -> tuple[str, str]:

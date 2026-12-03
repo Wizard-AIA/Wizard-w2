@@ -12,6 +12,7 @@ than merely described.
 from __future__ import annotations
 
 import json
+import shlex
 import sqlite3
 
 import pandas as pd
@@ -32,6 +33,7 @@ from src.core.connectors import (
     sanitize_identifier,
     split_secret_from_dsn,
 )
+from src.core.connectors.spec import install_command, missing_driver_hint
 from src.core.connectors.store import ConnectionStore
 from src.core.credentials import CredentialStore
 
@@ -206,7 +208,7 @@ def test_a_missing_driver_is_reported_with_the_command_that_fixes_it() -> None:
     )
 
     assert entry.available() is False
-    assert entry.install_hint == "pip install x"
+    assert entry.install_hint == missing_driver_hint("no_such_module_xyz", "x")
 
 
 def test_build_refuses_a_known_kind_whose_driver_is_absent() -> None:
@@ -229,11 +231,105 @@ def test_build_refuses_a_known_kind_whose_driver_is_absent() -> None:
     try:
         with pytest.raises(DriverMissing) as caught:
             build(ConnectionSpec(name="x", kind="absent-driver"))
-        assert caught.value.install_hint == "pip install ghost"
+        assert caught.value.install_hint == missing_driver_hint("no_such_module_xyz", "ghost")
     finally:
         from src.core.connectors.registry import _FACTORIES
 
         _FACTORIES.pop("absent-driver", None)
+
+
+def test_relational_missing_dbapi_reports_module_and_exact_install_command(monkeypatch) -> None:
+    """SQLAlchemy being installed does not mean the selected dialect driver is."""
+    from types import SimpleNamespace
+
+    from src.core.connectors import relational
+
+    def missing_psycopg(*args, **kwargs):
+        raise ModuleNotFoundError("No module named 'psycopg'", name="psycopg")
+
+    monkeypatch.setattr(relational, "_sqlalchemy", lambda: SimpleNamespace(create_engine=missing_psycopg))
+    connector = relational.RelationalConnector(
+        ConnectionSpec(
+            name="Postgres",
+            kind="relational",
+            options={"driver": "postgresql+psycopg", "host": "localhost", "database": "app"},
+        )
+    )
+
+    with pytest.raises(DriverMissing) as caught:
+        connector._connect()
+
+    assert caught.value.missing_module == "psycopg"
+    assert caught.value.install_hint == missing_driver_hint("psycopg", "psycopg")
+    assert "psycopg" in caught.value.detail
+    assert install_command("psycopg") in caught.value.detail
+
+
+def test_driver_missing_hints_name_the_unavailable_module_for_each_reference_kind(monkeypatch) -> None:
+    """Every built-in connector's missing-driver remedy names its import module."""
+    from src.core.connectors import registry
+
+    monkeypatch.setattr(registry, "find_spec", lambda module: None)
+    expected = {
+        "document": ("pymongo", missing_driver_hint("pymongo", "pymongo")),
+        "objectstore": ("boto3", missing_driver_hint("boto3", "boto3")),
+        "relational": ("sqlalchemy", missing_driver_hint("sqlalchemy", "SQLAlchemy")),
+    }
+
+    for kind, (module, hint) in expected.items():
+        with pytest.raises(DriverMissing) as caught:
+            build(ConnectionSpec(name=kind, kind=kind))
+        assert caught.value.missing_module == module
+        assert caught.value.install_hint == hint
+        assert module in caught.value.detail
+
+
+def test_saved_relational_connection_reports_missing_configured_dbapi(monkeypatch) -> None:
+    """A saved Postgres connection reports psycopg even when SQLAlchemy exists."""
+    from src.api.routes import connections
+    from src.core.connectors import relational
+
+    monkeypatch.setattr(relational, "find_spec", lambda module: None)
+
+    class EmptyStore:
+        @staticmethod
+        def secret_for(spec):
+            return ""
+
+    summary = connections._summary(
+        ConnectionSpec(
+            name="Postgres",
+            kind="relational",
+            options={"driver": "postgresql+psycopg", "host": "localhost", "database": "app"},
+        ),
+        EmptyStore(),
+    )
+
+    assert summary.available is False
+    assert summary.install_hint == missing_driver_hint("psycopg", "psycopg")
+
+
+def test_missing_driver_route_response_includes_module_and_install_command(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from src.api.routes import connections
+
+    def missing_driver(spec, secret):
+        raise DriverMissing("relational", "psycopg", "psycopg")
+
+    class EmptyStore:
+        @staticmethod
+        def secret_for(spec):
+            return ""
+
+    monkeypatch.setattr(connections, "build", missing_driver)
+
+    with pytest.raises(HTTPException) as caught:
+        connections._open(ConnectionSpec(name="Postgres", kind="relational"), EmptyStore())
+
+    assert caught.value.status_code == 501
+    assert "psycopg" in caught.value.detail
+    assert install_command("psycopg") in caught.value.detail
 
 
 def test_a_dotted_collection_name_is_not_truncated() -> None:
@@ -499,3 +595,18 @@ def test_a_spec_with_no_driver_or_dsn_says_so() -> None:
 
     with pytest.raises(ConnectorError, match="no driver or DSN"):
         connector.test()
+
+
+@pytest.mark.parametrize(
+    ("has_pip", "expected"),
+    [
+        (True, ["/opt/wizard venv/bin/python", "-m", "pip", "install", "psycopg[binary]"]),
+        (False, ["uv", "pip", "install", "--python", "/opt/wizard venv/bin/python", "psycopg[binary]"]),
+    ],
+)
+def test_install_command_targets_the_backend_interpreter(monkeypatch, has_pip: bool, expected: list[str]) -> None:
+    monkeypatch.setattr("src.core.connectors.spec.find_spec", lambda _name: object() if has_pip else None)
+    monkeypatch.setattr("src.core.connectors.spec.sys.executable", "/opt/wizard venv/bin/python")
+    monkeypatch.setattr("src.core.connectors.spec.sys.platform", "linux")
+
+    assert shlex.split(install_command("psycopg")) == expected

@@ -34,6 +34,7 @@ from src.core.connectors import (
 )
 from src.core.connectors.gate import authorize, require_writable
 from src.core.connectors.ingest import import_target
+from src.core.connectors.relational import missing_dbapi_hint
 from src.core.connectors.store import ConnectionStore
 from src.core.data_mode import normalize
 from src.core.session import Session
@@ -46,6 +47,7 @@ router = APIRouter(prefix="/api", tags=["connections"])
 
 def _summary(spec: ConnectionSpec, store: ConnectionStore) -> ConnectionSummary:
     entry = kind_by_name(spec.kind)
+    driver_hint = missing_dbapi_hint(spec) if spec.kind == "relational" else None
     return ConnectionSummary(
         id=spec.id,
         name=spec.name,
@@ -54,8 +56,8 @@ def _summary(spec: ConnectionSpec, store: ConnectionStore) -> ConnectionSummary:
         read_only=spec.read_only,
         created_at=spec.created_at,
         has_secret=bool(store.secret_for(spec)),
-        available=entry.available() if entry else False,
-        install_hint=entry.install_hint if entry else "",
+        available=(entry.available() and driver_hint is None) if entry else False,
+        install_hint=driver_hint or (entry.install_hint if entry else ""),
     )
 
 

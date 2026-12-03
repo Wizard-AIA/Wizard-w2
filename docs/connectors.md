@@ -57,6 +57,12 @@ exercises the real connector against a real database offline.
   registers one from outside the package.
 - Drivers are probed with `find_spec`, never imported — this renders on every
   page load. A missing driver is **listed with the pip command**, not hidden.
+- A missing driver response names the missing import module and gives the
+  command that installs it into the backend's own interpreter (`uv pip` when
+  that environment has no pip, as a CLI install does). Relational availability probes SQLAlchemy without
+  importing dialect drivers; when a selected DBAPI module such as `psycopg` is
+  absent, opening the connection reports that module and its installation
+  command. Database drivers remain optional and are installed only when needed.
 
 ---
 

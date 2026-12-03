@@ -38,7 +38,7 @@ def _pymongo() -> Any:
     try:
         import pymongo
     except ImportError as exc:
-        raise DriverMissing("document", "pymongo") from exc
+        raise DriverMissing("document", exc.name or "pymongo", "pymongo") from exc
     return pymongo
 
 

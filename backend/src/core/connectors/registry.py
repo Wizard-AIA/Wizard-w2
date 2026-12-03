@@ -22,7 +22,7 @@ from importlib.util import find_spec
 from src.utils.logging import logger
 
 from .base import Connector
-from .spec import ConnectionSpec, ConnectorError, DriverMissing
+from .spec import ConnectionSpec, ConnectorError, DriverMissing, missing_driver_hint
 
 
 #: kind -> how to build one. Populated by `register`, read by `build`.
@@ -63,7 +63,10 @@ class ConnectorKind:
 
     @property
     def install_hint(self) -> str:
-        return f"pip install {self.distribution}" if self.distribution else ""
+        if not self.distribution:
+            return ""
+        module = self.module or self.distribution
+        return missing_driver_hint(module, self.distribution)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -119,7 +122,7 @@ def build(spec: ConnectionSpec, secret: str = "") -> Connector:
             detail=f"Registered kinds: {known}.",
         )
     if not entry.available():
-        raise DriverMissing(entry.kind, entry.distribution)
+        raise DriverMissing(entry.kind, entry.module, entry.distribution)
     return entry.factory(spec, secret)
 
 

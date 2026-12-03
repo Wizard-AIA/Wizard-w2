@@ -40,7 +40,7 @@ def _boto3() -> Any:
     try:
         import boto3
     except ImportError as exc:
-        raise DriverMissing("objectstore", "boto3") from exc
+        raise DriverMissing("objectstore", exc.name or "boto3", "boto3") from exc
     return boto3
 
 

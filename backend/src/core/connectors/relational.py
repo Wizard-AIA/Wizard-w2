@@ -13,6 +13,7 @@ running and no network.
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -65,8 +66,50 @@ def _sqlalchemy() -> Any:
     try:
         import sqlalchemy
     except ImportError as exc:
-        raise DriverMissing("relational", "SQLAlchemy") from exc
+        raise DriverMissing("relational", exc.name or "sqlalchemy", "SQLAlchemy") from exc
     return sqlalchemy
+
+
+_DRIVER_DISTRIBUTIONS = {
+    "MySQLdb": "mysqlclient",
+    "cx_Oracle": "cx-Oracle",
+    "snowflake.sqlalchemy": "snowflake-sqlalchemy",
+    "sqlalchemy_redshift": "sqlalchemy-redshift",
+}
+
+_DEFAULT_DBAPI_MODULES = {
+    "postgresql": "psycopg2",
+    "mysql": "MySQLdb",
+    "mariadb": "mariadb",
+    "mssql": "pyodbc",
+    "oracle": "cx_Oracle",
+}
+
+
+def _raise_missing_driver(exc: ModuleNotFoundError) -> None:
+    """Turns a missing SQLAlchemy DBAPI import into an actionable remedy."""
+    module = exc.name or "unknown"
+    distribution = _DRIVER_DISTRIBUTIONS.get(module, module)
+    raise DriverMissing("relational", module, distribution) from exc
+
+
+def missing_dbapi_hint(spec: ConnectionSpec) -> str | None:
+    """Returns a remedy for the configured relational DBAPI, without importing it."""
+    driver = str(spec.options.get("driver") or "").strip()
+    dsn = str(spec.options.get("dsn") or "").strip()
+    scheme = (dsn.partition(":")[0] if dsn else driver.split("://", 1)[0]).lower()
+    if "+" in scheme:
+        module = scheme.split("+", 1)[1]
+    else:
+        module = _DEFAULT_DBAPI_MODULES.get(scheme)
+    if not module or scheme == "sqlite":
+        return None
+    distribution = _DRIVER_DISTRIBUTIONS.get(module, module)
+    try:
+        installed = find_spec(module) is not None
+    except (ImportError, ValueError):
+        installed = False
+    return None if installed else DriverMissing("relational", module, distribution).install_hint
 
 
 class RelationalConnector:
@@ -140,6 +183,8 @@ class RelationalConnector:
             url = self._url()
             try:
                 self._engine = sqlalchemy.create_engine(url, pool_pre_ping=True, connect_args=self._connect_args(url))
+            except ModuleNotFoundError as exc:
+                _raise_missing_driver(exc)
             except Exception as exc:
                 raise ConnectorError("Could not open the connection.", detail=str(exc)) from exc
         return self._engine

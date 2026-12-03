@@ -69,6 +69,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Missing database driver errors now give a command that works.** They name the
+  missing module and install it into the backend's own interpreter (a CLI
+  install's `uv` environment has no `pip`), using the binary PostgreSQL wheels.
 - **SQL panel showed no rows.** `/api/workflows/sql` applied model redaction to
   the result it returned to you, so a data-private session saw an empty table.
   Rows are now returned to the caller; results headed to a model stay redacted.
