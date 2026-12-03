@@ -90,6 +90,8 @@ def test_interpreter_roots_are_readable_but_never_writable(workspace: Path, monk
 
 
 def test_process_limit_adds_same_uid_baseline_to_the_sandbox_allowance(workspace: Path, monkeypatch) -> None:
+    # The baseline exists on POSIX only; Windows caps the job object itself.
+    monkeypatch.setattr(policy_module.sys, "platform", "linux")
     monkeypatch.setattr("src.config.settings.SANDBOX_PIDS_LIMIT", 256)
     monkeypatch.setattr(policy_module, "_interpreter_roots", lambda: ("/usr",))
     monkeypatch.setattr("src.core.security.sandbox.processes.current_uid_processes", lambda: 485)
@@ -105,6 +107,8 @@ def test_process_limit_is_reported_unapplied_if_baseline_cannot_be_counted(works
     def unavailable():
         raise OSError("procfs unavailable")
 
+    # The baseline exists on POSIX only; Windows caps the job object itself.
+    monkeypatch.setattr(policy_module.sys, "platform", "linux")
     monkeypatch.setattr("src.config.settings.SANDBOX_PIDS_LIMIT", 256)
     monkeypatch.setattr(policy_module, "_interpreter_roots", lambda: ("/usr",))
     monkeypatch.setattr("src.core.security.sandbox.processes.current_uid_processes", unavailable)
@@ -113,6 +117,14 @@ def test_process_limit_is_reported_unapplied_if_baseline_cannot_be_counted(works
 
     assert built.max_processes == 0
     assert "baseline could not be counted" in built.process_limit_detail
+
+
+def test_windows_process_limit_is_the_job_object_allowance_alone(workspace: Path, monkeypatch) -> None:
+    monkeypatch.setattr(policy_module.sys, "platform", "win32")
+    monkeypatch.setattr("src.config.settings.SANDBOX_PIDS_LIMIT", 256)
+    monkeypatch.setattr(policy_module, "_interpreter_roots", lambda: ("/usr",))
+
+    assert policy_for(workspace).max_processes == 256
 
 
 # --------------------------------------------------------------------------- #

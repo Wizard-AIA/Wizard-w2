@@ -62,11 +62,11 @@ def _darwin_uid_processes(uid: int) -> int:
 def current_uid_processes(platform: str | None = None, proc_root: Path = Path("/proc")) -> int:
     """Return same-UID RLIMIT_NPROC usage, or raise if it cannot be measured."""
     platform = platform or sys.platform
-    uid = os.getuid()
+    # `os.getuid` is looked up only where it exists.
     if platform.startswith("linux"):
-        return _linux_uid_threads(uid, proc_root)
+        return _linux_uid_threads(os.getuid(), proc_root)
     if platform == "darwin":
-        return _darwin_uid_processes(uid)
+        return _darwin_uid_processes(os.getuid())
     raise OSError(f"RLIMIT_NPROC baseline counting is unsupported on {platform}")
 
 
