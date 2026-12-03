@@ -9,6 +9,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from src.utils.hostinfo import host_info
+
 
 class TestPerformanceBenchmarks:
     @pytest.mark.parametrize("num_rows", [100_000, 500_000, 1_000_000, 5_000_000])
@@ -18,6 +20,12 @@ class TestPerformanceBenchmarks:
         data = {f"col_{i}": np.random.rand(num_rows) for i in range(num_cols)}
         df = pd.DataFrame(data)
         table = pa.Table.from_pandas(df)
+
+        # The frame, the stream and its growth copy are all resident at once. A
+        # host that has to swap for them (the 7 GB macOS runner) times the disk.
+        ram = host_info().ram_bytes
+        if ram is not None and table.nbytes * 6 > ram:
+            pytest.skip(f"needs {table.nbytes * 6 / 1024**3:.0f} GB of RAM to time Arrow rather than swap")
 
         sink = pa.BufferOutputStream()
 
