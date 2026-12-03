@@ -5,8 +5,17 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
+
+func TestActivatedReleaseRestartPreservesRecordedPorts(t *testing.T) {
+	got := activatedReleaseStartArgs("8123", "3456")
+	want := []string{"start", "--backend-port", "8123", "--frontend-port", "3456"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("activatedReleaseStartArgs() = %v, want %v", got, want)
+	}
+}
 
 func TestActivateStagedReleaseAdvancesOnlyManagedPointers(t *testing.T) {
 	installRoot := t.TempDir()

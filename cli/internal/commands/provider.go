@@ -70,9 +70,17 @@ func applyProviderConfig(env *Env, cfg providerConfig) error {
 		{"GATEWAY_API_KEY", cfg.gatewayKey},
 	}
 	if cfg.baseURL != "" {
-		key, ok := baseURLKeyFor(cfg.provider)
+		provider := cfg.provider
+		if provider == "" {
+			if configured, found, err := readEnvValue(env.BackendEnvPath(), "API_PROVIDER"); err != nil {
+				return fmt.Errorf("reading API_PROVIDER: %w", err)
+			} else if found && configured != "" {
+				provider = configured
+			}
+		}
+		key, ok := baseURLKeyFor(provider)
 		if !ok {
-			return fmt.Errorf("--base-url needs --provider ollama|lmstudio|anthropic|openai|gemini to know which setting to write (custom_gateway is already a URL: use --gateway-url)")
+			return fmt.Errorf("--base-url cannot target API_PROVIDER=%q (custom_gateway is already a URL: use --gateway-url)", provider)
 		}
 		sets = append(sets, [2]string{key, cfg.baseURL})
 	}

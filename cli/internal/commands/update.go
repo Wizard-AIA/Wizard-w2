@@ -282,7 +282,7 @@ func runReleaseUpdate(env *Env, channel Channel, explicit bool) int {
 	fmt.Fprintf(env.Out, "Updated to %s. The previous package remains in %s for rollback.\n", release.TagName, installRoot)
 	if wasRunning > 0 {
 		fmt.Fprintln(env.Out, "Restarting...")
-		return startActivatedRelease(env, installRoot)
+		return startActivatedRelease(env, installRoot, backend, frontend)
 	}
 	fmt.Fprintln(env.Out, "Run `wizard start` when you're ready.")
 	return exitcode.OK
@@ -345,8 +345,8 @@ func copyEnvironmentFile(fromRoot, toRoot string) error {
 	return os.WriteFile(filepath.Join(toRoot, "backend", ".env"), contents, 0o600)
 }
 
-func startActivatedRelease(env *Env, installRoot string) int {
-	command := exec.Command(filepath.Join(installRoot, "bin", "wizard"+executableSuffix()), "start")
+func startActivatedRelease(env *Env, installRoot, backendPort, frontendPort string) int {
+	command := exec.Command(filepath.Join(installRoot, "bin", "wizard"+executableSuffix()), activatedReleaseStartArgs(backendPort, frontendPort)...)
 	command.Stdout = env.Out
 	command.Stderr = env.Err
 	command.Stdin = env.In
@@ -355,4 +355,8 @@ func startActivatedRelease(env *Env, installRoot string) int {
 		return exitcode.Failure
 	}
 	return exitcode.OK
+}
+
+func activatedReleaseStartArgs(backendPort, frontendPort string) []string {
+	return []string{"start", "--backend-port", backendPort, "--frontend-port", frontendPort}
 }

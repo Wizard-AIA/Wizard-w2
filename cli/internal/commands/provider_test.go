@@ -120,6 +120,22 @@ func TestApplyProviderConfigBaseURLRejectsCustomGateway(t *testing.T) {
 	}
 }
 
+func TestApplyProviderConfigBaseURLUsesConfiguredProviderWhenFlagOmitted(t *testing.T) {
+	backendDir := filepath.Join(t.TempDir(), "backend")
+	writeBackendEnv(t, backendDir, "API_PROVIDER=gemini\nOLLAMA_BASE_URL=http://localhost:11434\n")
+	env := newTestEnv(t, backendDir)
+
+	if err := applyProviderConfig(env, providerConfig{baseURL: "https://proxy.example/v1"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if v, found, _ := readEnvValue(env.BackendEnvPath(), "GEMINI_BASE_URL"); !found || v != "https://proxy.example/v1" {
+		t.Fatalf("GEMINI_BASE_URL = (%q, %v), want configured proxy", v, found)
+	}
+	if v, _, _ := readEnvValue(env.BackendEnvPath(), "OLLAMA_BASE_URL"); v != "http://localhost:11434" {
+		t.Fatalf("OLLAMA_BASE_URL = %q, want existing value unchanged", v)
+	}
+}
+
 func TestWarnMissingCloudConfigNamesTheMissingKey(t *testing.T) {
 	backendDir := filepath.Join(t.TempDir(), "backend")
 	writeBackendEnv(t, backendDir, "API_PROVIDER=anthropic\n")

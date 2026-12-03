@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"wizard/internal/daemon"
@@ -22,10 +24,21 @@ func RunStop(env *Env, args []string) int {
 		// see requestStop in start.go). Left in place, the sentinel makes
 		// the *next* `wizard start` shut its own supervisor down at the
 		// first poll tick.
+		stopped, err := stopVerifiedPIDs(
+			[]string{env.BackendPIDPath(), env.FrontendPIDPath()},
+			daemon.LiveAt,
+			daemon.KillPID,
+		)
 		_ = os.Remove(env.StopSentinelPath())
-		_ = daemon.RemovePID(env.BackendPIDPath())
-		_ = daemon.RemovePID(env.FrontendPIDPath())
 		_ = daemon.RemovePID(env.DaemonPIDPath())
+		if err != nil {
+			fmt.Fprintf(env.Err, "Could not stop every leftover Wizard process: %v\n", err)
+			return 1
+		}
+		if stopped > 0 {
+			fmt.Fprintln(env.Out, "Stopped leftover Wizard processes.")
+			return 0
+		}
 		fmt.Fprintln(env.Out, "wizard is not running.")
 		return 0
 	}
@@ -49,6 +62,28 @@ func RunStop(env *Env, args []string) int {
 	forceKill(env)
 	fmt.Fprintln(env.Out, "Stopped.")
 	return 0
+}
+
+// stopVerifiedPIDs stops only processes whose current identity still matches
+// the recorded Wizard PID, and keeps a record when killing or cleanup fails so
+// a later `wizard stop` can retry it.
+func stopVerifiedPIDs(paths []string, liveAt func(string) (int, bool), killPID func(int) error) (int, error) {
+	stopped := 0
+	var failures []error
+	for _, path := range paths {
+		pid, alive := liveAt(path)
+		if alive {
+			if err := killPID(pid); err != nil {
+				failures = append(failures, fmt.Errorf("pid %d: %w", pid, err))
+				continue
+			}
+			stopped++
+		}
+		if err := daemon.RemovePID(path); err != nil {
+			failures = append(failures, fmt.Errorf("removing %s: %w", strconv.Quote(path), err))
+		}
+	}
+	return stopped, errors.Join(failures...)
 }
 
 // forceKill re-reads each pid file itself, right before killing, rather than
