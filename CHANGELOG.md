@@ -69,6 +69,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **CLI against a running backend.** `run`, `run-follow`, `sessions`, `workflow`
+  and `status --url` work outside a checkout, flags may follow a verb or ID
+  (`sessions list --json`), and `status` honours `--url` and `WIZARD_API_URL`.
 - **Missing database driver errors now give a command that works.** They name the
   missing module and install it into the backend's own interpreter (a CLI
   install's `uv` environment has no `pip`), using the binary PostgreSQL wheels.

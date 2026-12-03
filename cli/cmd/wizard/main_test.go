@@ -64,3 +64,23 @@ func TestMissingCheckoutIsAnEnvironmentError(t *testing.T) {
 		t.Fatalf("exit = %d, want %d", code, exitcode.Environment)
 	}
 }
+
+func TestRemoteCommandsDoNotRequireCheckout(t *testing.T) {
+	defer repo.DisableDefaultCandidates()()
+	t.Setenv("WIZARD_ROOT", filepath.Join(t.TempDir(), "nope"))
+	t.Setenv("WIZARD_CONFIG_DIR", filepath.Join(t.TempDir(), "cfg"))
+	t.Chdir(t.TempDir())
+	if code := run([]string{"run"}); code != exitcode.Usage {
+		t.Fatalf("remote-capable run without arguments exit = %d, want usage (not checkout error)", code)
+	}
+	if !isHTTPCommand("status", []string{"--url", "http://127.0.0.1:1"}) {
+		t.Fatal("status with --url must use the checkout-free client environment")
+	}
+	if isHTTPCommand("status", nil) {
+		t.Fatal("plain local status must retain the checkout requirement")
+	}
+	t.Setenv("WIZARD_API_URL", "")
+	if code := run([]string{"status", "--url", "file:///unsupported"}); code != exitcode.OK {
+		t.Fatalf("remote status without a checkout exit = %d, want 0", code)
+	}
+}

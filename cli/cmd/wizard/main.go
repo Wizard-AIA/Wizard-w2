@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"wizard/internal/commands"
 	"wizard/internal/exitcode"
@@ -71,10 +72,33 @@ func run(args []string) int {
 	}
 
 	env, err := commands.NewEnv()
+	if err != nil && isHTTPCommand(cmd, rest) {
+		// No checkout here, and none needed to talk to a backend over HTTP.
+		env, err = commands.NewClientEnv()
+	}
 	if err != nil {
 		return reportEnvError(err)
 	}
 	return runWithEnv(env, cmd, rest)
+}
+
+// isHTTPCommand lists commands that can run entirely against a remote Wizard
+// API. Local daemon and install commands still require the bundled checkout.
+func isHTTPCommand(cmd string, args []string) bool {
+	switch cmd {
+	case "run", "run-follow", "sessions", "workflow":
+		return true
+	case "status":
+		if strings.TrimSpace(os.Getenv("WIZARD_API_URL")) != "" {
+			return true
+		}
+		for _, arg := range args {
+			if name, _, _ := strings.Cut(arg, "="); name == "--url" || name == "-url" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // runWithEnv dispatches an already-vetted command.

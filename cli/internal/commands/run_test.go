@@ -240,15 +240,18 @@ func TestSessionsCommands(t *testing.T) {
 
 	var out, errBuf bytes.Buffer
 	env := &Env{Out: &out, Err: &errBuf}
-	if code := RunSessions(env, []string{"--url", srv.URL, "list"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("s-1")) {
+	if code := RunSessions(env, []string{"list", "--json", "--url", srv.URL}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("s-1")) {
 		t.Fatalf("sessions list failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if !bytes.Contains(out.Bytes(), []byte(`"sessions"`)) {
+		t.Fatalf("sessions list --json did not emit JSON: %s", out.String())
 	}
 	out.Reset()
 	if code := RunSessions(env, []string{"--url", srv.URL, "--session", "s-1", "resume"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte("Resumed session s-1")) {
 		t.Fatalf("sessions resume failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
 	out.Reset()
-	if code := RunSessions(env, []string{"--url", srv.URL, "--session", "s-1", "export"}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte(`"session_id": "s-1"`)) {
+	if code := RunSessions(env, []string{"export", "s-1", "--url", srv.URL}); code != exitcode.OK || !bytes.Contains(out.Bytes(), []byte(`"session_id": "s-1"`)) {
 		t.Fatalf("sessions export failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
 	}
 }

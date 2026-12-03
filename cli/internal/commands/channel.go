@@ -139,7 +139,7 @@ func RunChannel(out, errw io.Writer, args []string) int {
 		fmt.Fprintln(fs.Output(), "  stable        full releases only (the default)")
 		fmt.Fprintln(fs.Output(), "  pre-release   every release, including betas and release candidates")
 	}
-	if code, done := parseFlags(env, fs, args); done {
+	if code, done := parseFlexibleFlags(env, fs, args); done {
 		return code
 	}
 	rest := fs.Args()

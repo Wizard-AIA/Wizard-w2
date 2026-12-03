@@ -3,9 +3,11 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"wizard/internal/daemon"
@@ -22,7 +24,17 @@ import (
 // the rest already live there (backend/src/api/routes/meta.py); this reuses
 // that rather than re-deriving any of it.
 func RunStatus(env *Env, args []string) int {
-	if code, done := noFlags(env, "status", args); done {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(env.Err)
+	backendURLFlag := fs.String("url", defaultBackendURL(), "Wizard backend base URL")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: wizard status [--url <backend-url>]")
+		fs.PrintDefaults()
+	}
+	if code, done := parseFlexibleFlags(env, fs, args); done {
+		return code
+	}
+	if code, done := rejectArgs(env, "status", fs.Args()); done {
 		return code
 	}
 	fmt.Fprintln(env.Out, "wizard status")
@@ -48,6 +60,32 @@ func RunStatus(env *Env, args []string) int {
 	printLogSize(env, "  frontend.log", env.FrontendLogPath())
 	printLogSize(env, "  daemon.log  ", env.DaemonLogPath())
 
+	// Without a checkout there is no backend/.env; an empty BackendDir would
+	// resolve to whatever .env sits in the working directory.
+	if env.BackendDir != "" {
+		printLocalSettings(env)
+	}
+
+	urlSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "url" {
+			urlSet = true
+		}
+	})
+	localURL := ""
+	if (!urlSet || strings.TrimSpace(*backendURLFlag) == "") && strings.TrimSpace(os.Getenv("WIZARD_API_URL")) == "" {
+		backendPort, _ := loadActivePorts(env)
+		localURL = "http://127.0.0.1:" + backendPort
+	}
+	backendURL := resolveStatusBackendURL(*backendURLFlag, urlSet, os.Getenv("WIZARD_API_URL"), localURL)
+	fmt.Fprintf(env.Out, "\nbackend at %s:\n", backendURL)
+	printRemoteConfig(env, backendURL)
+
+	return 0
+}
+
+// printLocalSettings reports what this install's backend/.env selects.
+func printLocalSettings(env *Env) {
 	provider, providerFound, providerErr := readEnvValue(env.BackendEnvPath(), "API_PROVIDER")
 	switch {
 	case providerErr != nil:
@@ -87,13 +125,16 @@ func RunStatus(env *Env, args []string) int {
 	if execBackend == "docker" {
 		printDockerReachability(env)
 	}
+}
 
-	backendPort, _ := loadActivePorts(env)
-	backendURL := "http://127.0.0.1:" + backendPort
-	fmt.Fprintf(env.Out, "\nbackend at %s:\n", backendURL)
-	printRemoteConfig(env, backendURL)
-
-	return 0
+func resolveStatusBackendURL(explicitURL string, explicit bool, envURL, localURL string) string {
+	if explicit && explicitURL != "" {
+		return explicitURL
+	}
+	if envURL = strings.TrimSpace(envURL); envURL != "" {
+		return envURL
+	}
+	return localURL
 }
 
 func printChildStatus(env *Env, label, pidPath string) {

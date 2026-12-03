@@ -31,7 +31,7 @@ func RunFollow(env *Env, args []string) int {
 		fs.PrintDefaults()
 	}
 
-	if code, done := parseFlags(env, fs, args); done {
+	if code, done := parseFlexibleFlags(env, fs, args); done {
 		return code
 	}
 	if strings.TrimSpace(*runID) == "" && len(fs.Args()) > 0 {

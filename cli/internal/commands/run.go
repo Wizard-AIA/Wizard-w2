@@ -36,7 +36,7 @@ func RunExecute(env *Env, args []string) int {
 		fs.PrintDefaults()
 	}
 
-	if code, done := parseFlags(env, fs, args); done {
+	if code, done := parseFlexibleFlags(env, fs, args); done {
 		return code
 	}
 	format, err := normalizeOutputFormat(*outputFormat, *jsonOut)

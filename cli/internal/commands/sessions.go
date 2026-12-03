@@ -29,7 +29,7 @@ func RunSessions(env *Env, args []string) int {
 		fs.PrintDefaults()
 	}
 
-	if code, done := parseFlags(env, fs, args); done {
+	if code, done := parseFlexibleFlags(env, fs, args); done {
 		return code
 	}
 
@@ -136,4 +136,38 @@ func RunSessions(env *Env, args []string) int {
 		fmt.Fprintf(env.Err, "unknown sessions subcommand %q\n", action)
 		return exitcode.Usage
 	}
+}
+
+// parseFlexibleFlags allows declared options before or after positional
+// subcommands and IDs. Go's flag parser stops at the first positional token.
+func parseFlexibleFlags(env *Env, fs *flag.FlagSet, args []string) (int, bool) {
+	var flags, positionals []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i:]...)
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			positionals = append(positionals, arg)
+			continue
+		}
+		name := strings.TrimLeft(arg, "-")
+		if before, _, ok := strings.Cut(name, "="); ok {
+			name = before
+		}
+		flags = append(flags, arg)
+		f := fs.Lookup(name)
+		if f == nil || strings.Contains(arg, "=") {
+			continue
+		}
+		if boolFlag, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && boolFlag.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
+		}
+	}
+	return parseFlags(env, fs, append(flags, positionals...))
 }
