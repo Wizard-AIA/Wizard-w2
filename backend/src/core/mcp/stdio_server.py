@@ -178,7 +178,11 @@ class WizardStdioMcpServer:
                 workflow_engine.start_background(run_id, session)
                 return
         except RuntimeError:
-            pass
+            # Expected when called from a thread/context without an active event loop.
+            # Fall back to the dedicated background loop.
+            logging.getLogger(__name__).debug(
+                "No running event loop in current context; using background workflow loop."
+            )
         bg_loop = self._ensure_background_loop()
         bg_loop.call_soon_threadsafe(workflow_engine.start_background, run_id, session)
 
