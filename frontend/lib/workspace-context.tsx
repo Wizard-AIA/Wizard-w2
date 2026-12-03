@@ -108,7 +108,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const uploadDataset = useCallback(
-    async (file: File, clean = true) => {
+    async (file: File, clean = false) => {
       setUploading(true)
       setUploadError(null)
       try {

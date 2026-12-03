@@ -18,6 +18,8 @@ from src.core.ingest.loader import (
     downcast_numeric,
     json_safe_records,
     normalize_currency_columns,
+    normalize_date_columns,
+    normalize_number_columns,
     safe_write_feather,
     sanitize_columns,
 )
@@ -83,6 +85,19 @@ def test_load_csv(tmp_path: Path, simple_df: pd.DataFrame) -> None:
     assert len(result.df) == 5
     assert result.source_format == "csv"
     assert list(result.df.columns) == ["A", "B", "C"]
+
+
+def test_load_applies_safe_deterministic_type_cleanup(tmp_path: Path) -> None:
+    path = tmp_path / "sales.csv"
+    path.write_text(
+        'quantity,order_date,revenue\n"1,250",13/11/2026,"$1,250.50"\n42,2026-11-14,unknown\n',
+        encoding="utf-8",
+    )
+
+    result = DatasetLoader.load(path)
+    assert result.df["quantity"].tolist() == [1250, 42]
+    assert result.df["order_date"].dt.strftime("%Y-%m-%d").tolist() == ["2026-11-13", "2026-11-14"]
+    assert result.df["revenue"].tolist() == ["$1,250.50", "unknown"]
 
 
 def test_load_semicolon_delimited(tmp_path: Path) -> None:
@@ -253,6 +268,45 @@ def test_normalize_currency_values_preserves_amounts() -> None:
     assert pd.isna(result["revenue"].iloc[3])
 
 
+def test_currency_normalization_keeps_column_when_any_value_is_unparseable() -> None:
+    values = ["$125.50", "$126.50", "$127.50", "$128.50", "unknown"]
+    df = pd.DataFrame({"revenue": values})
+    result = normalize_currency_columns(df.copy())
+    assert result["revenue"].tolist() == values
+
+
+def test_number_normalization_parses_grouped_numbers_and_keeps_invalid_values() -> None:
+    df = pd.DataFrame({"quantity": ["1,250", "42"]})
+    converted = normalize_number_columns(df.copy())
+    assert converted["quantity"].tolist() == [1250, 42]
+
+    mixed = pd.DataFrame({"quantity": ["1,250", "unknown"]})
+    preserved = normalize_number_columns(mixed.copy())
+    assert preserved["quantity"].tolist() == ["1,250", "unknown"]
+
+
+def test_number_normalization_preserves_leading_zero_identifiers() -> None:
+    df = pd.DataFrame({"postal_code": ["00123", "00456"]})
+    result = normalize_number_columns(df.copy())
+    assert result["postal_code"].tolist() == ["00123", "00456"]
+
+
+def test_date_normalization_uses_column_evidence_for_mixed_formats() -> None:
+    df = pd.DataFrame({"order_date": ["2026-11-01", "13/11/2026", "01/12/2026"]})
+    result = normalize_date_columns(df.copy())
+    assert result["order_date"].dt.strftime("%Y-%m-%d").tolist() == [
+        "2026-11-01",
+        "2026-11-13",
+        "2026-12-01",
+    ]
+
+
+def test_date_normalization_does_not_guess_ambiguous_slash_order() -> None:
+    df = pd.DataFrame({"order_date": ["01/11/2026", "02/11/2026"]})
+    result = normalize_date_columns(df.copy())
+    assert result["order_date"].tolist() == ["01/11/2026", "02/11/2026"]
+
+
 def test_categorize_low_cardinality_converts_repetitive_columns() -> None:
     df = pd.DataFrame({"kind": ["a", "b"] * 1000})
     converted = categorize_low_cardinality(df.copy())
@@ -295,3 +349,38 @@ def test_safe_write_feather_coerces_mixed_columns(tmp_path: Path) -> None:
 
 def test_safe_write_feather_preserves_clean_frames(tmp_path: Path, simple_df: pd.DataFrame) -> None:
     assert safe_write_feather(simple_df, tmp_path / "out.feather") is True
+
+
+@pytest.mark.parametrize("sentinel", ["9999-12-31", "0001-01-01"])
+def test_a_sentinel_date_neither_crashes_nor_changes(sentinel: str) -> None:
+    # Parsed where pandas can hold the year, left as text where it cannot.
+    out = normalize_date_columns(pd.DataFrame({"end_date": [sentinel, "2026-01-01"]}))
+
+    assert str(out["end_date"].iloc[0]).split(" ")[0].lstrip("0") == sentinel.lstrip("0")
+
+
+@pytest.mark.parametrize("values", [["01/02/2026", "03/04/2026"], ["31/01/2026", "01/31/2026"]])
+def test_slash_dates_without_one_consistent_order_are_not_guessed(values: list[str]) -> None:
+    out = normalize_date_columns(pd.DataFrame({"end_date": values}))
+
+    assert out["end_date"].tolist() == values
+
+
+def test_blank_dates_stay_missing_in_a_parsed_column() -> None:
+    out = normalize_date_columns(pd.DataFrame({"end_date": ["31/01/2026", "", None]}))
+
+    assert out["end_date"].iloc[0] == pd.Timestamp("2026-01-31")
+    assert out["end_date"].iloc[1:].isna().all()
+
+
+def test_signed_currency_in_any_order_is_a_number() -> None:
+    out = normalize_currency_columns(pd.DataFrame({"amount": ["$-5", "-$7", "($3)", "$1,200.50"]}))
+
+    assert out["amount"].tolist() == [-5.0, -7.0, -3.0, 1200.5]
+
+
+@pytest.mark.parametrize("identifier", ["00420", "+14155550100", "12345678901234567890"])
+def test_identifier_like_digits_are_not_turned_into_numbers(identifier: str) -> None:
+    out = normalize_number_columns(pd.DataFrame({"code": [identifier, "7"]}))
+
+    assert out["code"].tolist() == [identifier, "7"]

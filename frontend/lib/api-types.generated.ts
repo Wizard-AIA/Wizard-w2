@@ -4471,7 +4471,7 @@ export interface operations {
     upload_dataset_api_datasets_post: {
         parameters: {
             query?: {
-                /** @description Run the automatic semantic cleaning pass. */
+                /** @description Run the optional LLM semantic cleaning pass. */
                 clean?: boolean;
             };
             header?: {

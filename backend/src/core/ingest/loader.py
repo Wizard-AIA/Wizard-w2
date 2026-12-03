@@ -140,8 +140,9 @@ def normalize_currency_columns(df: pd.DataFrame) -> pd.DataFrame:
     model-authored cleaning pass is allowed to impute missing values, but it
     must not reinterpret an existing amount; doing this deterministic step
     before that pass prevents values such as ``$125.50`` from being corrupted.
-    Columns are changed only when their names look financial and at least 80%
-    of their non-empty values parse as numbers.
+    Columns are changed only when their names look financial and every
+    non-empty value parses as a number. A mixed valid/invalid column stays
+    untouched so ``errors="coerce"`` cannot silently erase an original value.
     """
     for column in df.columns:
         name = str(column).lower()
@@ -154,13 +155,127 @@ def normalize_currency_columns(df: pd.DataFrame) -> pd.DataFrame:
         candidates = text.notna() & text.ne("")
         if not candidates.any():
             continue
-        normalised = (
-            text.str.replace(r"^([$€£¥])\s*", "", regex=True)
-            .str.replace(",", "", regex=False)
-            .str.replace(r"^\((.*)\)$", r"-\1", regex=True)
-        )
+        normalised = _normalise_number_text(text)
         numeric = pd.to_numeric(normalised, errors="coerce")
-        if numeric[candidates].notna().mean() >= 0.8:
+        if numeric[candidates].notna().all():
+            df[column] = numeric
+    return df
+
+
+def _normalise_number_text(text: pd.Series) -> pd.Series:
+    """Removes only unambiguous currency and thousands formatting."""
+    normalised = text.str.replace(r"^\((.*)\)$", r"-\1", regex=True).str.replace(
+        r"^([+-]?)\s*[$€£¥]\s*", r"\1", regex=True
+    )
+    # Commas are accepted only as three-digit grouping separators. Other
+    # locales need an explicit locale and must not be guessed here.
+    valid = normalised.str.fullmatch(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", na=False)
+    normalised = normalised.where(valid, pd.NA).str.replace(",", "", regex=False)
+    return normalised
+
+
+_DATE_COLUMN_HINTS = ("date", "time", "timestamp", "_at", "_on")
+_DATE_FORMATS = (
+    "%Y-%m-%d",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S.%f",
+    "%Y-%m-%d %H:%M:%S.%f",
+    "%Y/%m/%d",
+    "%Y/%m/%d %H:%M:%S",
+    "%d-%b-%Y",
+    "%d %b %Y",
+    "%b %d, %Y",
+    "%B %d, %Y",
+)
+#: Enough rows to rule a format out before parsing the whole column with it.
+_DATE_PROBE_ROWS = 100
+
+
+def _slash_format(text: pd.Series) -> str | None:
+    """The column's slash-date order, only when its values settle it."""
+    parts = text.str.extract(r"^(\d{1,2})/(\d{1,2})/\d{4}$").dropna().astype(int)
+    day_first = bool((parts[0] > 12).any())
+    month_first = bool((parts[1] > 12).any())
+    if day_first == month_first:
+        return None
+    return "%d/%m/%Y" if day_first else "%m/%d/%Y"
+
+
+def _parse_dates(text: pd.Series, formats: tuple[str, ...]) -> pd.Series | None:
+    """Every value of *text* read by one of *formats*, or ``None``."""
+    pending, pieces = text, []
+    try:
+        for date_format in formats:
+            parsed = pd.to_datetime(pending, format=date_format, errors="coerce")
+            read = parsed.notna()
+            if read.any():
+                pieces.append(parsed[read])
+                pending = pending[~read]
+            if pending.empty:
+                return pd.concat(pieces)
+    except (ValueError, OverflowError, AssertionError):
+        # Years pandas cannot hold (a 9999-12-31 "no end date") raise instead of
+        # coercing on older versions; the column then stays as written.
+        return None
+    return None
+
+
+def normalize_date_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Parse date-like columns without guessing ambiguous day/month order.
+
+    ISO and named-month formats read as written. Slash dates are read only when
+    a value above 12 settles whether the column is day-first or month-first. If
+    any non-empty value cannot be interpreted, the column is left unchanged.
+    """
+    for column in df.columns:
+        name = str(column).lower()
+        if not any(hint in name for hint in _DATE_COLUMN_HINTS):
+            continue
+        series = df[column]
+        if not (pd.api.types.is_object_dtype(series.dtype) or pd.api.types.is_string_dtype(series.dtype)):
+            continue
+        text = series.astype("string").str.strip()
+        text = text[text.notna() & text.ne("")]
+        if text.empty:
+            continue
+
+        slash = _slash_format(text)
+        formats = (*_DATE_FORMATS, slash) if slash else _DATE_FORMATS
+        # A text column that only looks date-like by name is ruled out cheaply.
+        probe = text.iloc[:_DATE_PROBE_ROWS]
+        if _parse_dates(probe, formats) is None:
+            continue
+        # Formats the first rows use go first, so the rest of the column is not
+        # scanned once for every format it does not use.
+        seen = [f for f in formats if _parse_dates(probe, (f,)) is not None]
+        formats = (*seen, *(f for f in formats if f not in seen))
+        parsed = _parse_dates(text, formats)
+        if parsed is not None:
+            df[column] = parsed.reindex(df.index)
+    return df
+
+
+#: Digit strings that are identifiers, not quantities: leading zeroes (postal
+#: codes), a leading plus (phone numbers), or too long to survive a float.
+_IDENTIFIER_DIGITS = r"[+-]?0\d+|\+\d{7,}|-?\d{16,}"
+
+
+def normalize_number_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Convert fully parseable numeric string columns, preserving failures."""
+    for column in df.columns:
+        series = df[column]
+        if not (pd.api.types.is_object_dtype(series.dtype) or pd.api.types.is_string_dtype(series.dtype)):
+            continue
+        text = series.astype("string").str.strip()
+        candidates = text.notna() & text.ne("")
+        if not candidates.any():
+            continue
+        if text[candidates].str.fullmatch(_IDENTIFIER_DIGITS, na=False).any():
+            continue
+        normalised = _normalise_number_text(text)
+        numeric = pd.to_numeric(normalised, errors="coerce")
+        if numeric[candidates].notna().all():
             df[column] = numeric
     return df
 
@@ -292,6 +407,8 @@ class DatasetLoader:
 
         df = df.reset_index(drop=True)
         df = normalize_currency_columns(df)
+        df = normalize_number_columns(df)
+        df = normalize_date_columns(df)
         df = downcast_numeric(df)
         df = categorize_low_cardinality(df)
 

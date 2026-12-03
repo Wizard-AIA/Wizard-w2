@@ -337,7 +337,7 @@ export const api = {
     )
   },
 
-  upload: (file: File, clean = true) => {
+  upload: (file: File, clean = false) => {
     const form = new FormData()
     form.append("file", file)
     return request<{

@@ -69,6 +69,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **Uploads no longer wait on a model.** Cleaning is by rule: currency, number and
+  date text is converted only when every value parses; ambiguous `01/02/2026`
+  dates and identifier-like digits are left alone. A column with one bad amount
+  is no longer silently blanked. LLM cleaning needs `?clean=true`.
 - **A banned import no longer ends the analysis.** When the safety guard rejects
   generated code, the model is told why and rewrites it, within the usual retry
   limit; the rejected program never runs. A turn that produced no successful

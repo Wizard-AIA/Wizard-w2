@@ -54,7 +54,7 @@ router = APIRouter(prefix="/api", tags=["datasets"])
 async def upload_dataset(
     response: Response,
     file: UploadFile = File(...),
-    clean: bool = Query(default=True, description="Run the automatic semantic cleaning pass."),
+    clean: bool = Query(default=False, description="Run the optional LLM semantic cleaning pass."),
     session: Session = Depends(require_idle_session),
 ) -> UploadResponse:
     """Ingests a file into the caller's session.
@@ -89,7 +89,7 @@ async def upload_dataset(
         df = load_result.df
         warnings = list(load_result.warnings)
 
-        cleaning_summary = "Automatic cleaning was skipped."
+        cleaning_summary = "Deterministic cleanup applied; LLM semantic cleaning was skipped."
         catalog: dict = {}
         if clean:
             try:

@@ -12,8 +12,9 @@
 interpreter. It guards first, then hands the code to whichever runtime
 `runtime.active_backend()` names.
 
-Semantic cleaning on upload goes through here too — but only when there is
-something to clean: `flow._needs_cleaning` looks for the three problems
+Upload cleans by rule (currency, number and date text that parses in full), with
+no model call. Semantic cleaning is on request (`?clean=true`) and goes through
+here too — but only when there is something to clean: `flow._needs_cleaning` looks for the three problems
 `create_cleaning_prompt` actually names and skips the model entirely when it
 finds none.
 
