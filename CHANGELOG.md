@@ -92,6 +92,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- `wizard init --database-driver postgres` installed psycopg without
+  SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
+- `/api/workflows/sql` answered a missing driver or a failed query on a
+  connection with a bare 500; it now says what is wrong (501 or 400).
 - The sidebar's "Data" link was a 404: an unrelated commit had removed the
   page, and `.gitignore`'s `data/` pattern hid the folder (v1.0.13 to v1.0.15
   too).

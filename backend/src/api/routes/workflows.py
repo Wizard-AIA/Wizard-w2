@@ -21,6 +21,7 @@ from src.api.schemas import (
 )
 from src.core.agent.dag import NodeStatus
 from src.core.agent.swarm import subagent_manager
+from src.core.connectors.spec import ConnectorError, DriverMissing
 from src.core.infra.session_bus import session_bus
 from src.core.session import Session
 from src.core.tools.sql_tool import ReadOnlySQLError, run_read_only_sql
@@ -56,6 +57,10 @@ async def execute_read_only_sql(
             save_as=request.save_as,
             include_preview_rows=True,
         )
+    except DriverMissing as exc:
+        raise HTTPException(status_code=501, detail=f"{exc.message} {exc.detail}")
+    except ConnectorError as exc:
+        raise HTTPException(status_code=400, detail=f"{exc.message} {exc.detail}".strip())
     except ReadOnlySQLError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except PermissionError as exc:
