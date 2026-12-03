@@ -137,6 +137,25 @@ def test_an_error_names_the_models_own_line_and_a_fixed_hint(frame: pd.DataFrame
     assert "Person3" not in safe
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CodeGuard refused this generated code: Import of restricted module 'os' is not permitted.. Use `tables`.",
+        "Error executing code:\nSyntax Error: invalid syntax on line 3",
+        "Error executing code:\nExecution exceeded the 60s time limit.",
+        "The model did not return any code.",
+    ],
+)
+def test_errors_wizard_words_itself_reach_the_model(message: str, frame: pd.DataFrame) -> None:
+    assert model_safe_execution_output(message, [frame], error=True) == message
+
+
+def test_a_value_quoted_by_the_guard_is_still_masked(frame: pd.DataFrame) -> None:
+    message = "CodeGuard refused this generated code: path '/tmp/person3@example.test' is outside the workspace."
+
+    assert "person3@example.test" not in model_safe_execution_output(message, [frame], error=True)
+
+
 def test_nothing_is_withheld_without_data(frame: pd.DataFrame) -> None:
     assert model_safe_execution_output("12 rows", []) == "12 rows"
     assert model_safe_execution_output(None, [frame]) == ""

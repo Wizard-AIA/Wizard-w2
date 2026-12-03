@@ -314,11 +314,24 @@ _HINTS = tuple(
         (r"duplicate labels", "the index has duplicate labels; reset_index() first"),
         (r"Length mismatch|Length of values", "two lengths do not match"),
         (r"No such file or directory", "no such file; use the preloaded `df` and `tables[...]`"),
+        (r"exceeded the memory limit", "out of memory; work on fewer rows or in chunks"),
     )
 )
 
 
+#: Errors this application words itself, about the program rather than the data.
+_OWN_ERROR = re.compile(
+    r"(?:Error executing code:\s*)?"
+    r"(?:CodeGuard refused this generated code: .*|Syntax Error: .*|The model did not return any code\."
+    r"|Execution exceeded the \d+s time limit\.)",
+    re.DOTALL,
+)
+
+
 def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
+    if _OWN_ERROR.fullmatch(source.strip()):
+        # Withholding "`os` is not permitted" made the model import it again.
+        return mask_values(source, frames)
     found = _EXCEPTION.findall(source)
     kind, message = found[-1] if found else ("ExecutionError", "")
     details: list[str] = []

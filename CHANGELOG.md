@@ -94,7 +94,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 - Under schema-only, a failed run told the cloud model only the error type and
   a line number inside pandas, so it retried blind. It now gets the line in its
-  own code and, for common failures, a fixed hint; message text still stays local.
+  own code and, for common failures, a fixed hint; library message text still
+  stays local. Wizard's own refusals (a blocked import, a syntax error, a time
+  limit) now reach the model, which had kept repeating them.
 - A turn whose last code step failed could finish with no warning.
 - `wizard init --database-driver postgres` installed psycopg without
   SQLAlchemy, so no PostgreSQL connection could open. Both are installed now.
