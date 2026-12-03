@@ -28,6 +28,7 @@ reverse. Nothing here calls a model, touches a session, or does I/O.
 
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -258,6 +259,9 @@ _OPERATIONS: dict[str, tuple[str, ...]] = {
         "minimum",
         "maximum",
         "percent",
+        "share",
+        "proportion",
+        "fraction",
         "ratio",
         "rate",
         "std",
@@ -452,6 +456,9 @@ _MEAN_VERB_PREV = frozenset(
 )
 
 _TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+_MONTHS = frozenset(month.lower() for month in calendar.month_name[1:]) | frozenset(
+    month.lower() for month in calendar.month_abbr[1:]
+)
 #: Written for normalised text (`_normalised`): single spaces only, so no pattern
 #: here needs a `\s+` that could backtrack over a long run of them.
 _CLAUSE_SPLIT = re.compile(r"[;\n]|, (?:and |then )?| and then | then | and (?=\w)", re.IGNORECASE)
@@ -621,13 +628,63 @@ def _matches(token: str, stems: tuple[str, ...]) -> bool:
     return False
 
 
+def _stem_token(token: str) -> str:
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 4 and token.endswith("ing"):
+        base = token[:-3]
+        return base[:-1] if len(base) > 2 and base[-1] == base[-2] else base
+    if len(token) > 3 and token.endswith("ied"):
+        return token[:-3] + "y"
+    if len(token) > 3 and token.endswith("ed"):
+        base = token[:-2]
+        return base[:-1] if len(base) > 2 and base[-1] == base[-2] else base
+    if len(token) > 3 and token.endswith("es") and token[-3] in "sxz":
+        return token[:-2]
+    if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is")):
+        return token[:-1]
+    return token
+
+
+#: Leading words too common to stand for the column that starts with them.
+_GENERIC_NAME_PARTS = frozenset(
+    "is has was are the and for not new old num number total date time type name value code first last day month year".split()
+)
+
+
+def _identifier_tokens(value: str) -> list[str]:
+    """Split schema identifiers and normalize their semantic components."""
+    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
+    return [_stem_token(token.lower()) for token in _TOKEN.findall(separated) if token.lower() not in {"id", "key"}]
+
+
 def _named(message: str, name: str) -> bool:
-    """Whether ``message`` names ``name`` on word boundaries (`id` is not in `provide`)."""
+    """Whether ``message`` names a schema column or table.
+
+    The name as written (`id` is not in `provide`; a plural is the same column),
+    or the same words spelled another way: ``account_id`` matches "accounts" and
+    ``signup_date`` matches "signed up". Only the whole name or its leading word
+    counts, never any word inside it, or a column ``is_active`` would make every
+    sentence with "is" a question about the data.
+    """
     cleaned = str(name).strip().lower()
     if not cleaned:
         return False
-    # A plural is the same column ("list the regions" names `region`).
-    return re.search(rf"(?<![a-z0-9_]){re.escape(cleaned)}(?:e?s)?(?![a-z0-9_])", message) is not None
+    if re.search(rf"(?<![a-z0-9_]){re.escape(cleaned)}(?:e?s)?(?![a-z0-9_])", message) is not None:
+        return True
+
+    parts = _identifier_tokens(str(name).strip())
+    if not parts or len(cleaned) < 3:
+        return False
+    aliases = {"".join(parts)}
+    if len(parts) > 1 and len(parts[0]) >= 3 and parts[0] not in _GENERIC_NAME_PARTS:
+        aliases.add(parts[0])
+    query = [_stem_token(token) for token in _TOKEN.findall(message.lower())]
+    return any(
+        "".join(query[start:end]) in aliases
+        for start in range(len(query))
+        for end in range(start + 1, min(len(query), start + 3) + 1)
+    )
 
 
 def _operation_families(tokens: list[str]) -> frozenset[str]:
@@ -643,6 +700,14 @@ def _operation_families(tokens: list[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+def _has_calendar_month_filter(tokens: list[str]) -> bool:
+    """Recognize calendar-valued conditions, including month-only ranges."""
+    return any(
+        token in _MONTHS and index > 0 and tokens[index - 1] in {"in", "during", "through", "until", "since"}
+        for index, token in enumerate(tokens)
+    )
+
+
 def extract_signals(message: str, context: TurnContext | None = None) -> Signals:
     """Reads evidence from one message. Pure; no model call."""
     ctx = context or TurnContext()
@@ -652,12 +717,28 @@ def extract_signals(message: str, context: TurnContext | None = None) -> Signals
     token_set = set(tokens)
 
     data_refs = sum(1 for name in (*ctx.columns, *ctx.table_names) if _named(lowered, name))
+    # A one-word column is often a verb or analytical noun (`converted`,
+    # `segment`); naming it is a reference to the field, not an instruction.
+    field_names = {str(name).strip().lower() for name in (*ctx.columns, *ctx.table_names)}
     # "what does churn mean?" asks for a meaning; the statistic is not in it.
     operation_tokens = [t for t in tokens if t not in ("mean", "means")] if _MEAN_VERB.search(lowered) else tokens
     operations = _operation_families(operation_tokens)
+    # "converted accounts" describes rows by a field; it does not ask to convert.
+    if "transform" in operations and "transform" not in _operation_families(
+        [t for t in operation_tokens if t not in field_names]
+    ):
+        if operations - {"transform"}:
+            operations = operations - {"transform"}
+    # A proportion noun is a data operation only when its object is grounded
+    # in this schema. This leaves general-knowledge questions such as a share
+    # of the world's population in the conversational path.
+    if data_refs == 0 and token_set & {"share", "proportion", "fraction"}:
+        operations = operations - {"aggregate"}
+    if data_refs and "many" in token_set:
+        operations = operations | {"aggregate"}
     if _ALTERS_COLUMNS.search(lowered):
         operations = operations | {"transform"}
-    heavy = frozenset(t for t in tokens if _matches(t, _HEAVY))
+    heavy = frozenset(t for t in tokens if t not in field_names and _matches(t, _HEAVY))
     visual = any(_matches(t, _VISUAL) for t in tokens)
     structure = any(t in _STRUCTURE or (t.endswith("s") and t[:-1] in _STRUCTURE) for t in tokens) or bool(
         _TYPE_OF_COLUMNS.search(lowered)
@@ -708,7 +789,7 @@ def extract_signals(message: str, context: TurnContext | None = None) -> Signals
         operations=operations,
         heavy=heavy,
         structure=structure,
-        condition=bool(_CONDITION.search(lowered)),
+        condition=bool(_CONDITION.search(lowered)) or _has_calendar_month_filter(tokens),
         visual=visual,
         sequencing=sum(1 for t in tokens if t in _SEQUENCING),
         deliverable=deliverable,

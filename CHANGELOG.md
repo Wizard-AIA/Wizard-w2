@@ -69,6 +69,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+- **"What share of Enterprise accounts signed up in September?" got a chat reply.**
+  Routing now recognises columns by their words (`account_id` as "accounts",
+  `signup_date` as "signed up"), treats share, proportion and fraction as
+  calculations, and reads a month as a filter.
 - **Uploads no longer wait on a model.** Cleaning is by rule: currency, number and
   date text is converted only when every value parses; ambiguous `01/02/2026`
   dates and identifier-like digits are left alone. A column with one bad amount

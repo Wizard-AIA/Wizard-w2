@@ -186,6 +186,81 @@ def test_simple_computation_skips_the_planner_and_verification(message: str) -> 
     assert route.budget_mode("auto") == "fast"
 
 
+ACCOUNT_DATA = TurnContext(
+    has_dataset=True,
+    columns=("account_id", "segment", "signup_date", "acv", "subscription_status", "channel", "converted"),
+)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "What share of Enterprise accounts signed up in September 2026?",
+        "What share of Enterprise accounts signed up in September?",
+        "What proportion of enterprise accounts signed up during September 2026?",
+        "What fraction of Enterprise accounts signed up in September 2026?",
+        "What percentage of Enterprise accounts signed up in September 2026?",
+        "What rate of Enterprise accounts signed up in September 2026?",
+        "How many accounts signed up in September 2026?",
+        "Count accounts where segment is Enterprise and signup date is in September 2026",
+        "What share of accounts with a converted subscription signed up in September 2026?",
+    ],
+)
+def test_schema_grounded_proportions_counts_and_time_filters_are_data_computations(message: str) -> None:
+    signals = extract_signals(message, ACCOUNT_DATA)
+    route = route_turn(message, ACCOUNT_DATA)
+
+    assert signals.data_refs >= 1, message
+    assert signals.operations == {"aggregate"}, message
+    assert signals.condition, message
+    assert route.workflow is Workflow.DIRECT, message
+    assert route.intent is Intent.COMPUTATION
+    assert not route.escalate
+
+
+@pytest.mark.parametrize(
+    ("schema_name", "mention"),
+    [
+        ("account_id", "accounts"),
+        ("accountId", "accounts"),
+        ("customer_id", "customers"),
+        ("signup_date", "signed up"),
+        ("order_created_at", "orders created"),
+        ("subscription_status", "subscription statuses"),
+        ("id", "id"),
+    ],
+)
+def test_column_identifiers_match_normalized_compound_concepts(schema_name: str, mention: str) -> None:
+    context = TurnContext(has_dataset=True, columns=(schema_name,))
+    assert extract_signals(f"count {mention}", context).data_refs == 1
+
+
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        ("is_active", "is it going to rain tomorrow"),
+        ("order_created_at", "let us look at this later"),
+        ("signup_date", "what is the date today"),
+        ("sales_by_region", "who was that written by"),
+        ("total_revenue", "that was a total surprise"),
+        ("has_discount", "has anyone said hello"),
+    ],
+)
+def test_a_common_word_inside_a_column_name_is_not_a_data_reference(column: str, message: str) -> None:
+    assert extract_signals(message, TurnContext(has_dataset=True, columns=(column,))).data_refs == 0
+
+
+def test_share_of_general_knowledge_stays_conversation_without_schema_evidence() -> None:
+    route = route_turn("What share of the world speaks English?", NO_DATA)
+    signals = extract_signals("What share of the world speaks English?", NO_DATA)
+
+    assert signals.data_refs == 0
+    assert "aggregate" not in signals.operations
+    assert route.workflow is Workflow.CONVERSE
+    assert route.intent is Intent.CONVERSATION
+    assert not route.needs_data
+
+
 # --------------------------------------------------------------------------- #
 # Agentic work keeps its machinery
 # --------------------------------------------------------------------------- #

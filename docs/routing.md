@@ -55,6 +55,15 @@ whether it has a filter or a threshold, how many dependent steps it lists,
 whether it addresses Wizard's last answer, whether it asks for a plan. Each is a
 weighted fact; none is a verdict.
 
+Schema references are normalized across identifier boundaries and common word
+forms: `account_id` can match “accounts”, and `signup_date` can match “signed
+up”. Aggregate evidence includes counts, percentages, rates, shares, proportions
+and fractions; a share/proportion/fraction signal is data evidence only when its
+object matches the loaded schema. Calendar month expressions such as “in
+September” count as filters. This grounding keeps a general-knowledge question
+such as “what share of the world speaks English?” conversational when no loaded
+column or table supplies the subject.
+
 - **No task evidence means conversation**, whatever the wording. That is why
   `cheers` and `lol nice` work without being on a list.
 - Tokens match on word boundaries, so `hi` does not fire inside `which`.
