@@ -342,3 +342,32 @@ def test_render_surfaces_every_kind_of_finding() -> None:
     assert "Dirty join key" in notes
     assert "target leakage" in notes
     assert "mixed_col" in notes
+
+
+def test_exact_duplicate_rows_are_reported_for_every_table() -> None:
+    """A repeat in the joined table inflated a money total; the active table was clean."""
+    from src.core.analysis.understanding import render, understand
+
+    receipts = pd.DataFrame({"order_id": [1, 2, 3], "amount": [10.0, 20.0, 30.0]})
+    orders = pd.DataFrame({"order_id": [1, 2, 3, 3, 3], "shop": ["a", "b", "c", "c", "c"]})
+
+    profile = understand(receipts, tables={"receipts": receipts, "orders": orders})
+
+    assert profile["exact_duplicates"] == [{"table": "orders", "rows": 2}]
+    assert "`orders` repeats 2 row(s)" in render(profile)
+    assert "`receipts` repeats" not in render(profile)
+
+
+def test_exact_duplicates_are_counted_for_a_single_table_and_skip_unhashable_cells() -> None:
+    from src.core.analysis.understanding import exact_duplicates, render, understand
+
+    frame = pd.DataFrame({"a": [1, 1], "b": ["x", "x"]})
+
+    assert "`df` repeats 1 row(s)" in render(understand(frame))
+
+    # Older pandas cannot hash a list cell and raises.
+    class Uncomparable:
+        def duplicated(self):
+            raise TypeError("unhashable type: 'list'")
+
+    assert exact_duplicates({"nested": Uncomparable()}) == []

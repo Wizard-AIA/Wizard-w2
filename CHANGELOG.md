@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- The planner and coder are now told when a loaded table repeats whole rows, so
+  totals are not inflated by duplicates carried through a join.
 - Code that verification rejected is no longer cached, so a repeat cannot serve
   its answer without the warning.
 - Under `schema_only` an answer said `<redacted>` where you should see your own

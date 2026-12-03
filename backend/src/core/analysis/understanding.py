@@ -66,6 +66,23 @@ def infer_grain(df: pd.DataFrame) -> dict[str, Any]:
     return {"grain": "row" if unique_rows == len(df) else "mixed", "columns": [], "mixed": unique_rows != len(df)}
 
 
+def exact_duplicates(tables: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
+    """Tables holding rows that repeat in every column.
+
+    Counted for every loaded table, not just the active one: a repeat in any
+    table of a join multiplies the totals taken from the others.
+    """
+    found: list[dict[str, Any]] = []
+    for name, frame in tables.items():
+        try:
+            count = int(frame.duplicated().sum())
+        except TypeError:  # a column of lists or dicts cannot be compared
+            continue
+        if count:
+            found.append({"table": str(name), "rows": count})
+    return found
+
+
 def cardinality_profile(df: pd.DataFrame, catalog: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
     """Per-column uniqueness, reusing the catalog's already-computed unique counts."""
     catalog = catalog or CatalogEngine.analyze(df)
@@ -250,6 +267,7 @@ def understand(
     catalog = catalog or CatalogEngine.analyze(df)
     result: dict[str, Any] = {
         "grain": infer_grain(df),
+        "exact_duplicates": exact_duplicates(tables or {"df": df}),
         "cardinality": cardinality_profile(df, catalog),
         "type_anomalies": type_anomalies(df),
         "join_keys": [],
@@ -278,10 +296,15 @@ def render(profile: dict[str, Any]) -> str:
     lines: list[str] = []
 
     grain = profile.get("grain") or {}
-    if grain.get("mixed"):
-        columns = ", ".join(grain.get("columns") or [])
-        subject = f"`{columns}`" if columns else "no column"
-        lines.append(f"- Mixed grain: {subject} uniquely identifies a row; duplicate keys exist.")
+    if grain.get("mixed") and grain.get("columns"):
+        columns = ", ".join(grain["columns"])
+        lines.append(f"- Mixed grain: `{columns}` looks like an identifier but repeats across rows.")
+
+    for entry in profile.get("exact_duplicates") or []:
+        lines.append(
+            f"- Exact duplicates: `{entry['table']}` repeats {entry['rows']:,} row(s) in every column. Drop them "
+            "(`drop_duplicates()`) before counting, summing or joining, unless each repeat is a separate real event."
+        )
 
     for entry in profile.get("join_keys") or []:
         if entry.get("dirty"):
