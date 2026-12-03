@@ -64,6 +64,15 @@ class WorkflowRun:
 NodeHandler = Callable[["WorkflowRun", DAGNode, "Session"], Awaitable[Any]]
 
 
+def _grant_key(run_id: str, subject: str) -> str:
+    """The permission subject for one run's approval.
+
+    Grants last as long as the session, so a bare subject would let one approval
+    pass the same step in every later workflow without asking.
+    """
+    return f"{run_id}:{subject}"
+
+
 def build_autonomous_dag(
     goal: str,
     *,
@@ -574,6 +583,7 @@ class WorkflowEngine:
         if prior is not None:
             category = str(prior.get("category") or "tool_use")
             subject = str(prior.get("subject") or f"analysis_approval:{node.id}")
+            grant = str(prior.get("grant") or _grant_key(run.id, subject))
             tool = str(prior.get("tool") or "execute_plan")
             search_query = str(prior.get("query") or "")
             pending_plan = prior.get("pending_plan") or approved_plan or session.task.pending_plan
@@ -581,7 +591,7 @@ class WorkflowEngine:
             if tool == "web_search":
                 approved = (
                     session.permissions.granted("network", search_query)
-                    or session.permissions.granted(category, subject)
+                    or session.permissions.granted(category, grant)
                     or session.permissions.ruling_for("network") == "allow"
                 )
                 if not approved:
@@ -591,11 +601,9 @@ class WorkflowEngine:
                 approved_search = search_query or None
                 approved_plan = None
             else:
-                approved = (
-                    session.permissions.granted(category, subject)
-                    or session.permissions.ruling_for(category) == "allow"
-                    or bool(node.payload.get("approved_plan"))
-                )
+                # A plan the user asked to review is not covered by the
+                # permission profile; only an explicit decision releases it.
+                approved = session.permissions.granted(category, grant) or bool(node.payload.get("approved_plan"))
                 if not approved:
                     return prior
                 if not pending_plan:
@@ -625,6 +633,7 @@ class WorkflowEngine:
                 "_pause_workflow": True,
                 "category": category,
                 "subject": subject,
+                "grant": _grant_key(run.id, subject),
                 "tool": tool,
                 "query": str(pending.get("query") or ""),
                 "pending_plan": str(pending.get("plan") or res.plan or ""),
@@ -718,14 +727,15 @@ class WorkflowEngine:
 
         category = str(node.payload.get("category") or "tool_use")
         subject = str(node.payload.get("subject") or node.id)
+        grant = _grant_key(run.id, subject)
         detail = str(node.payload.get("detail") or f"Approve workflow step {node.name}")
-        if session.permissions.granted(category, subject) or session.permissions.ruling_for(category) == "allow":
+        if session.permissions.granted(category, grant):
             return {"approved": True, "subject": subject}
 
         if node.payload.get("interactive"):
-            lock = subagent_manager.consent_lock_for(session.id, category, subject)
+            lock = subagent_manager.consent_lock_for(session.id, category, grant)
             async with lock:
-                if session.permissions.granted(category, subject):
+                if session.permissions.granted(category, grant):
                     return {"approved": True, "subject": subject}
                 decision = await consent_broker.ask(
                     session.id,
@@ -735,11 +745,11 @@ class WorkflowEngine:
                 )
             if not decision.approved:
                 raise PermissionError(decision.reason or f"Gate '{node.id}' denied.")
-            session.permissions.grant(category, subject)
+            session.permissions.grant(category, grant)
             return {"approved": True, "subject": subject}
 
         # Non-interactive gate pauses workflow cleanly until API/CLI calls /resume or grants consent.
-        return {"_pause_workflow": True, "category": category, "subject": subject, "detail": detail}
+        return {"_pause_workflow": True, "category": category, "subject": subject, "grant": grant, "detail": detail}
 
     @staticmethod
     async def _handle_synthesize(run: WorkflowRun, node: DAGNode, session: Session) -> dict[str, Any]:

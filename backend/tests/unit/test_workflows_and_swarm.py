@@ -65,7 +65,7 @@ async def test_workflow_engine_pause_resume_and_gate() -> None:
         assert paused.dag.nodes["n2"].status == NodeStatus.PAUSED
 
         # Grant consent and resume cleanly from SQLite/memory
-        sess.permissions.grant("tool_use", "wf_gate")
+        sess.permissions.grant("tool_use", paused.dag.nodes["n2"].result["grant"])
         resumed = await workflow_engine.execute_run(run.id, sess)
         assert resumed.status == WorkflowStatus.COMPLETED
         assert resumed.dag.nodes["n3"].status == NodeStatus.COMPLETED
@@ -214,7 +214,7 @@ async def test_workflow_analyze_resumes_paused_plan_with_approval(monkeypatch) -
         assert len(calls) == 1
 
         # Granting approval resumes execution using the persisted approved plan and auto mode.
-        sess.permissions.grant("tool_use", "analysis_approval:analyze_1")
+        sess.permissions.grant("tool_use", paused.dag.nodes["analyze_1"].result["grant"])
         completed = await workflow_engine.execute_run(run.id, sess)
         assert completed.status == WorkflowStatus.COMPLETED
         assert completed.dag.nodes["analyze_1"].status == NodeStatus.COMPLETED

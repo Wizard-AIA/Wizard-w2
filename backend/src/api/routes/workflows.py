@@ -204,7 +204,8 @@ async def decide_workflow_gate(
         )
         return WorkflowRunResponse(**run.to_dict())
 
-    session.permissions.grant(category, subject)
+    # The grant key is scoped to this run; the subject is only what the user reads.
+    session.permissions.grant(category, str(pause_meta.get("grant") or subject))
     query = str(pause_meta.get("query") or "")
     if query:
         session.permissions.grant("network", query)

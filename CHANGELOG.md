@@ -28,6 +28,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   Workflows & Swarm panel in the frontend artifacts drawer.
 
 ### Security
+- **Workflow approval gates now wait for a decision.** Under the `auto-approve`
+  profile a step created with `require_approval` ran without asking, as did a
+  plan paused for review once the run was resumed. Approving one run also
+  approved the same step in every later run of that session. Each approval now
+  applies to one run only.
 - **macOS: generated code was running with no OS sandbox.** The `sandbox-exec`
   profile lacked one rule, so the interpreter aborted under it, the probe
   reported the sandbox unsupported, and code ran unconfined, including under
