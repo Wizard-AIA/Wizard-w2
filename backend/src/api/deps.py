@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hmac
 import time
 from collections import defaultdict, deque
@@ -16,6 +15,12 @@ from src.core.agent.consent import ConsentBroker, consent_broker
 from src.core.agent.orchestrator import AnalysisOrchestrator, orchestrator
 from src.core.connectors.store import ConnectionStore, connection_store
 from src.core.credentials import CredentialStore, credential_store
+from src.core.infra.turn_locks import (
+    release_turn_lock as release_turn_lock,
+    session_busy as session_busy,
+    session_locks as session_locks,
+    turn_lock as turn_lock,
+)
 from src.core.session import Session, session_manager
 from src.utils.logging import logger
 
@@ -109,32 +114,8 @@ def require_dataset(x_session_id: str | None = Header(default=None, alias=SESSIO
 
 # --------------------------------------------------------------------------- #
 # One turn at a time per session, whichever way it arrives
-#
-# A `Session` is one object: its dataset frame, its executor, its consent state,
-# its task record. Two turns on it at once (two tabs on one socket each, a REST
-# call while a stream runs) would mutate those together. Every chat transport
-# takes this lock for the length of a turn, and anything that changes the
-# dataset asks whether it is held first.
 # --------------------------------------------------------------------------- #
-session_locks: dict[str, asyncio.Lock] = {}
-
 BUSY_DETAIL = "A task is still running on this session. Wait for it to finish, or stop it first."
-
-
-def turn_lock(session_id: str) -> asyncio.Lock:
-    return session_locks.setdefault(session_id, asyncio.Lock())
-
-
-def release_turn_lock(session_id: str) -> None:
-    """Drops the session's turn lock when the session is disposed/reaped."""
-    lock = session_locks.get(session_id)
-    if lock is not None and not lock.locked():
-        session_locks.pop(session_id, None)
-
-
-def session_busy(session_id: str) -> bool:
-    lock = session_locks.get(session_id)
-    return lock is not None and lock.locked()
 
 
 def ensure_idle(session: Session) -> None:

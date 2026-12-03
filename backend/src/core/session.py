@@ -854,15 +854,16 @@ class Session:
             return ""
         total_budget = max(500, budget_chars or settings.SESSION_HISTORY_BUDGET_CHARS)
         n = len(messages)
-        # Allocate larger budgets to recent turns while accounting for per-message untrusted wrapper overhead.
+        # Allocate larger budgets to recent turns and select newest-first so old messages drop first.
         weights = [1 + (idx * 2 // max(1, n - 1)) for idx in range(n)]
         total_weight = max(1, sum(weights))
         wrapper_overhead = 260
-        lines: list[str] = []
+        selected: list[str] = []
         used = len("\n<conversation_history>\n\n</conversation_history>\n")
-        for idx, message in enumerate(messages):
+        for idx in range(n - 1, -1, -1):
+            message = messages[idx]
             remaining_total = max(0, total_budget - used)
-            if remaining_total < wrapper_overhead + 80 and lines:
+            if remaining_total < wrapper_overhead + 80 and selected:
                 break
             turn_budget = min(
                 remaining_total, max(wrapper_overhead + 80, (total_budget * weights[idx]) // total_weight)
@@ -877,11 +878,12 @@ class Session:
                 redact_sensitive=redact_sensitive,
             )
             block = rendered.strip()
-            lines.append(block)
+            selected.append(block)
             used += len(block) + 1
-        if not lines:
+        if not selected:
             return ""
-        return "\n<conversation_history>\n" + "\n".join(lines) + "\n</conversation_history>\n"
+        selected.reverse()
+        return "\n<conversation_history>\n" + "\n".join(selected) + "\n</conversation_history>\n"
 
     # ------------------------------------------------------------------ #
     def describe(self) -> dict[str, Any]:
@@ -956,7 +958,7 @@ class Session:
             self.release_subagent_runtime(child_id)
         runtime_backend.release_runtime(self.id)
         runtime_backend.forget_capabilities(self.id)
-        from src.api.deps import release_turn_lock
+        from src.core.infra.turn_locks import release_turn_lock
 
         release_turn_lock(self.id)
         if self._persisted:
@@ -980,7 +982,7 @@ class Session:
         usage_ledger.forget(self.id)
         db_mgr.delete_session_data(self.id)
         shutil.rmtree(runtime_backend.workspace_for(self.id), ignore_errors=True)
-        from src.api.deps import release_turn_lock
+        from src.core.infra.turn_locks import release_turn_lock
 
         release_turn_lock(self.id)
         with self._lock:

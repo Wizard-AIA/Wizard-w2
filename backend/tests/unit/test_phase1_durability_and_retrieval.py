@@ -279,3 +279,180 @@ def test_remote_encoder_uses_endpoint_admission(monkeypatch) -> None:
     vecs = encoder.encode_many(["hello world"])
     assert vecs is not None and len(vecs) == 1
     assert called and called[0].endswith("/api/embed")
+
+
+def test_identical_uploads_in_separate_sessions_stay_isolated(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
+
+    sess_a = session_manager.create()
+    sess_b = session_manager.create()
+    try:
+        df = pd.DataFrame({"region": ["North", "South"], "revenue": [100, 200]})
+        h_a = sess_a.add_dataset("shared.csv", df.copy())
+        h_b = sess_b.add_dataset("shared.csv", df.copy())
+        assert h_a.generation_id == h_b.generation_id
+
+        doc_a = ContextDocument(
+            name="notes.md",
+            text="Shared glossary text.",
+            chunks=[DocumentChunk(document="notes.md", index=0, text="Shared glossary text.")],
+            source_format="md",
+        )
+        doc_b = ContextDocument(
+            name="notes.md",
+            text="Shared glossary text.",
+            chunks=[DocumentChunk(document="notes.md", index=0, text="Shared glossary text.")],
+            source_format="md",
+        )
+        sess_a.add_document(doc_a)
+        sess_b.add_document(doc_b)
+
+        rows_a = db_mgr.list_active_dataset_generations(sess_a.id)
+        rows_b = db_mgr.list_active_dataset_generations(sess_b.id)
+        assert len(rows_a) == 1 and rows_a[0]["artifact_path"] != rows_b[0]["artifact_path"]
+        assert len(rows_b) == 1
+        assert len(db_mgr.list_active_document_generations(sess_a.id)) == 1
+        assert len(db_mgr.list_active_document_generations(sess_b.id)) == 1
+
+        # Disposing session B must not delete or corrupt session A's persisted rows or files.
+        session_manager.drop(sess_b.id)
+        sess_a.evict_runtime()
+        with session_manager._lock:
+            session_manager._sessions.pop(sess_a.id, None)
+        rehydrated = session_manager.get(sess_a.id)
+        assert rehydrated is not None
+        assert "shared.csv" in rehydrated.datasets
+        assert "notes.md" in rehydrated.documents
+    finally:
+        session_manager.drop(sess_a.id)
+        if session_manager.get(sess_b.id) is not None:
+            session_manager.drop(sess_b.id)
+
+
+def test_history_prompt_keeps_newest_messages_within_budget() -> None:
+    sess = session_manager.create()
+    try:
+        for i in range(12):
+            role = "user" if i % 2 == 0 else "assistant"
+            payload = f"TURN_MARKER_{i:02d} " + ("word " * 80)
+            sess.append_message(role, payload)
+
+        rendered = sess.history_prompt(limit=12, budget_chars=1800)
+        assert "TURN_MARKER_11" in rendered
+        assert "TURN_MARKER_10" in rendered
+        assert "TURN_MARKER_00" not in rendered
+        # Retained turns stay in chronological order.
+        idx_10 = rendered.index("TURN_MARKER_10")
+        idx_11 = rendered.index("TURN_MARKER_11")
+        assert idx_10 < idx_11
+    finally:
+        session_manager.drop(sess.id)
+
+
+def test_endpoint_key_normalizes_chat_and_embedding_urls() -> None:
+    chat_root = EndpointAdmissionController.endpoint_key("ollama", "http://localhost:11434")
+    chat_v1 = EndpointAdmissionController.endpoint_key("ollama", "http://localhost:11434/v1")
+    embed_url = EndpointAdmissionController.endpoint_key("ollama", "http://localhost:11434/api/embed")
+    assert chat_root == chat_v1 == embed_url == "ollama:http://localhost:11434"
+
+    lms_chat = EndpointAdmissionController.endpoint_key("lmstudio", "http://localhost:1234/v1")
+    lms_embed = EndpointAdmissionController.endpoint_key("lmstudio", "http://localhost:1234/v1/embeddings")
+    assert lms_chat == lms_embed == "lmstudio:http://localhost:1234"
+
+
+@pytest.mark.asyncio
+async def test_endpoint_admission_cancelled_waiter_does_not_leak_permit(monkeypatch) -> None:
+    controller = EndpointAdmissionController()
+    monkeypatch.setattr(settings, "LOCAL_ENDPOINT_MAX_CONCURRENT", 1)
+
+    entered_first = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def _first() -> None:
+        async with controller.hold_async("ollama", base_url="http://127.0.0.1:11434", co_resident=False):
+            entered_first.set()
+            await release_first.wait()
+
+    async def _waiter() -> None:
+        async with controller.hold_async("ollama", base_url="http://127.0.0.1:11434/api/embed", co_resident=False):
+            await asyncio.sleep(0)
+
+    first_task = asyncio.create_task(_first())
+    await entered_first.wait()
+
+    waiter_task = asyncio.create_task(_waiter())
+    await asyncio.sleep(0.05)
+    waiter_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter_task
+
+    release_first.set()
+    await first_task
+
+    # Permit must be completely free now; acquiring again should not deadlock.
+    async with asyncio.timeout(1.0):
+        async with controller.hold_async("ollama", base_url="http://127.0.0.1:11434", co_resident=False):
+            pass
+
+
+def test_legacy_single_pk_session_tables_migrate_to_composite_key(tmp_path: Path) -> None:
+    import sqlite3
+
+    from src.core.database import DatabaseManager
+
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.execute(
+        """
+        CREATE TABLE session_datasets (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL,
+            table_key TEXT NOT NULL, generation INTEGER NOT NULL, content_hash TEXT NOT NULL,
+            row_count INTEGER NOT NULL, col_count INTEGER NOT NULL, source_format TEXT NOT NULL,
+            origin TEXT NOT NULL DEFAULT '', artifact_path TEXT NOT NULL,
+            catalog TEXT NOT NULL DEFAULT '{}', profile TEXT NOT NULL DEFAULT '{}',
+            loaded_at REAL NOT NULL, removed_at REAL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE session_documents (
+            id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL,
+            generation INTEGER NOT NULL, content_hash TEXT NOT NULL,
+            source_format TEXT NOT NULL DEFAULT 'txt', text TEXT NOT NULL,
+            chunks_json TEXT NOT NULL DEFAULT '[]', loaded_at REAL NOT NULL, removed_at REAL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO session_datasets VALUES ('g1','s1','a.csv','a',1,'h',1,1,'csv','','/p/a','{}','{}',1.0,NULL)"
+    )
+    conn.execute("INSERT INTO session_documents VALUES ('d1','s1','d.md',1,'h','md','hi','[]',1.0,NULL)")
+    conn.commit()
+    conn.close()
+
+    mgr = DatabaseManager(db_path=str(legacy_db))
+    try:
+        # Both rows preserved and identical id in s2 no longer overwrites s1.
+        mgr.save_dataset_generation(
+            generation_id="g1",
+            session_id="s2",
+            name="a.csv",
+            table_key="a",
+            generation=1,
+            content_hash="h",
+            row_count=1,
+            col_count=1,
+            source_format="csv",
+            origin="",
+            artifact_path="/p/b",
+            catalog={},
+            profile={},
+            loaded_at=2.0,
+        )
+        assert len(mgr.list_active_dataset_generations("s1")) == 1
+        assert mgr.list_active_dataset_generations("s1")[0]["artifact_path"] == "/p/a"
+        assert mgr.list_active_dataset_generations("s2")[0]["artifact_path"] == "/p/b"
+        assert len(mgr.list_active_document_generations("s1")) == 1
+    finally:
+        mgr.close()

@@ -6,9 +6,45 @@ import asyncio
 import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from urllib.parse import urlsplit
 
 from src.config import settings
 from src.providers import LOCAL_PROVIDERS, is_local_url
+
+
+_ENDPOINT_PATH_SUFFIXES = (
+    "/api/embed",
+    "/api/embeddings",
+    "/api/chat",
+    "/api/generate",
+    "/chat/completions",
+    "/embeddings",
+    "/completions",
+    "/v1",
+)
+
+
+def _normalize_endpoint_url(url: str) -> str:
+    """Normalizes chat and embedding endpoint URLs to the shared physical server base."""
+    raw = url.strip().rstrip("/")
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.lower()
+    path = parsed.path.rstrip("/").lower()
+    if ":batchembedcontents" in path or ":embedcontent" in path or ":generatecontent" in path:
+        path = ""
+    else:
+        changed = True
+        while changed and path:
+            changed = False
+            for suffix in _ENDPOINT_PATH_SUFFIXES:
+                if path.endswith(suffix):
+                    path = path[: -len(suffix)].rstrip("/")
+                    changed = True
+                    break
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}"
 
 
 class EndpointAdmissionController:
@@ -34,7 +70,7 @@ class EndpointAdmissionController:
                 url = settings.provider_root_url(resolved)
             elif resolved in LOCAL_PROVIDERS:
                 url = settings.provider_openai_base_url(resolved)
-        normalized = url.rstrip("/").lower() if url else resolved
+        normalized = _normalize_endpoint_url(url) if url else resolved
         return f"{resolved}:{normalized}"
 
     @staticmethod
@@ -91,12 +127,38 @@ class EndpointAdmissionController:
         key = self.endpoint_key(provider, base_url=base_url)
         cap = self.capacity_for(provider, base_url=base_url, co_resident=co_resident)
         sem = self._semaphore_for(key, cap)
-        if not sem.acquire(blocking=False):
-            await asyncio.to_thread(sem.acquire)
+        acquired = sem.acquire(blocking=False)
+        state_lock = threading.Lock()
+        state = {"cancelled": False, "acquired": acquired}
+
+        def _acquire_cancellable() -> None:
+            while True:
+                with state_lock:
+                    if state["cancelled"]:
+                        return
+                if sem.acquire(timeout=0.05):
+                    with state_lock:
+                        if state["cancelled"]:
+                            sem.release()
+                        else:
+                            state["acquired"] = True
+                        return
+
         try:
+            if not acquired:
+                await asyncio.to_thread(_acquire_cancellable)
+                with state_lock:
+                    acquired = state["acquired"]
+            if not acquired:
+                raise asyncio.CancelledError()
             yield key
         finally:
-            sem.release()
+            with state_lock:
+                state["cancelled"] = True
+                should_release = state["acquired"]
+                state["acquired"] = False
+            if should_release:
+                sem.release()
 
     def reset(self) -> None:
         """Clears cached semaphores (used by tests)."""

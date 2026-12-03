@@ -28,6 +28,43 @@ SEMANTIC_CACHE_TABLE = """
     )
     """
 
+SESSION_DATASETS_TABLE = """
+    CREATE TABLE IF NOT EXISTS session_datasets (
+        id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        table_key TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        row_count INTEGER NOT NULL,
+        col_count INTEGER NOT NULL,
+        source_format TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT '',
+        artifact_path TEXT NOT NULL,
+        catalog TEXT NOT NULL DEFAULT '{}',
+        profile TEXT NOT NULL DEFAULT '{}',
+        loaded_at REAL NOT NULL,
+        removed_at REAL,
+        PRIMARY KEY (session_id, id)
+    )
+    """
+
+SESSION_DOCUMENTS_TABLE = """
+    CREATE TABLE IF NOT EXISTS session_documents (
+        id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        source_format TEXT NOT NULL DEFAULT 'txt',
+        text TEXT NOT NULL,
+        chunks_json TEXT NOT NULL DEFAULT '[]',
+        loaded_at REAL NOT NULL,
+        removed_at REAL,
+        PRIMARY KEY (session_id, id)
+    )
+    """
+
 SCHEMA_STATEMENTS = (
     SEMANTIC_CACHE_TABLE,
     """
@@ -235,39 +272,8 @@ SCHEMA_STATEMENTS = (
         status TEXT NOT NULL DEFAULT 'active'
     )
     """,
-    """
-    CREATE TABLE IF NOT EXISTS session_datasets (
-        id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        table_key TEXT NOT NULL,
-        generation INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
-        row_count INTEGER NOT NULL,
-        col_count INTEGER NOT NULL,
-        source_format TEXT NOT NULL,
-        origin TEXT NOT NULL DEFAULT '',
-        artifact_path TEXT NOT NULL,
-        catalog TEXT NOT NULL DEFAULT '{}',
-        profile TEXT NOT NULL DEFAULT '{}',
-        loaded_at REAL NOT NULL,
-        removed_at REAL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS session_documents (
-        id TEXT PRIMARY KEY,
-        session_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        generation INTEGER NOT NULL,
-        content_hash TEXT NOT NULL,
-        source_format TEXT NOT NULL DEFAULT 'txt',
-        text TEXT NOT NULL,
-        chunks_json TEXT NOT NULL DEFAULT '[]',
-        loaded_at REAL NOT NULL,
-        removed_at REAL
-    )
-    """,
+    SESSION_DATASETS_TABLE,
+    SESSION_DOCUMENTS_TABLE,
 )
 
 INDEX_STATEMENTS = (
@@ -428,6 +434,34 @@ class DatabaseManager:
         )
         conn.execute("DROP TABLE semantic_cache_old")
 
+    @staticmethod
+    def _rekey_session_tables(conn: sqlite3.Connection) -> None:
+        """Migrates `session_datasets` and `session_documents` to composite `(session_id, id)` keys."""
+        specs = (
+            (
+                "session_datasets",
+                SESSION_DATASETS_TABLE,
+                "id, session_id, name, table_key, generation, content_hash, row_count, col_count, "
+                "source_format, origin, artifact_path, catalog, profile, loaded_at, removed_at",
+            ),
+            (
+                "session_documents",
+                SESSION_DOCUMENTS_TABLE,
+                "id, session_id, name, generation, content_hash, source_format, text, chunks_json, "
+                "loaded_at, removed_at",
+            ),
+        )
+        for table, create_sql, cols in specs:
+            key = sorted(row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall() if row["pk"])
+            if key == ["id", "session_id"]:
+                continue
+            logger.info("Migrating database", table=table, change="primary key is now (session_id, id)")
+            old_table = f"{table}_old"
+            conn.execute(f"ALTER TABLE {table} RENAME TO {old_table}")
+            conn.execute(create_sql)
+            conn.execute(f"INSERT OR IGNORE INTO {table} ({cols}) SELECT {cols} FROM {old_table}")
+            conn.execute(f"DROP TABLE {old_table}")
+
     def _init_db(self):
         """Creates tables and indexes, then applies additive column migrations."""
         try:
@@ -436,6 +470,7 @@ class DatabaseManager:
                     conn.execute(statement)
 
                 self._rekey_semantic_cache(conn)
+                self._rekey_session_tables(conn)
 
                 for table, column, coltype in MIGRATIONS:
                     cursor = conn.execute(f"PRAGMA table_info({table})")
@@ -2130,7 +2165,7 @@ class DatabaseManager:
                         (id, session_id, name, table_key, generation, content_hash, row_count, col_count,
                          source_format, origin, artifact_path, catalog, profile, loaded_at, removed_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-                    ON CONFLICT(id) DO UPDATE SET
+                    ON CONFLICT(session_id, id) DO UPDATE SET
                         artifact_path = excluded.artifact_path,
                         catalog = excluded.catalog,
                         profile = excluded.profile,
@@ -2232,7 +2267,7 @@ class DatabaseManager:
                     INSERT INTO session_documents
                         (id, session_id, name, generation, content_hash, source_format, text, chunks_json, loaded_at, removed_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-                    ON CONFLICT(id) DO UPDATE SET
+                    ON CONFLICT(session_id, id) DO UPDATE SET
                         text = excluded.text,
                         chunks_json = excluded.chunks_json,
                         removed_at = NULL
