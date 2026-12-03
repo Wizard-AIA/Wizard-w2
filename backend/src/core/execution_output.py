@@ -8,6 +8,11 @@ rows, so the output is compared with the loaded data instead:
 * values of identifier, contact, person-name and free-text columns are masked;
 * an error keeps its type, line number and any column or code name it mentions.
 
+A small lookup table that another table points at many times over (two
+workshops behind hundreds of work orders) labels groups rather than records, so
+its rows pass. A masked value can be given a numbered placeholder instead, which
+``restore_placeholders`` swaps back on this machine before the user reads it.
+
 Best effort, not anonymisation: values the code transformed or derived are not
 recognised, and an aggregate can still imply something about a person.
 """
@@ -29,6 +34,10 @@ _MAX_CHARS = 20_000
 #: Distinct values of one sensitive column that are searched for inside sentences.
 _MAX_SEARCHED = 50_000
 _DUMP = 5
+#: A lookup table is this small, and referenced at least this often per row.
+_LOOKUP_ROWS = 30
+_LOOKUP_COLUMNS = 6
+_LOOKUP_REFERENCES = 10
 
 _PERSONAL = re.compile(
     r"(?:^|_)(e_?mail|phone|mobile|address|street|ssn|social_security|passport|iban|password|secret|token|"
@@ -38,6 +47,14 @@ _PERSON_NAME = re.compile(
     r"^(name|surname|(full|first|last|customer|client|patient|employee|user|contact|member|student)_?name)$"
 )
 _IDENTIFIER = re.compile(r"(?:^|_)(id|uuid|guid)$")
+#: A table about people is never a lookup table, however small.
+_PEOPLE = re.compile(
+    r"(?:^|_)(person|people|customer|client|patient|employee|staff|user|contact|member|student|teacher|doctor|"
+    r"manager|owner|agent|rep|seller|salesperson|driver|tenant|guest|passenger|donor|applicant|borrower)s?(?:$|_)"
+)
+_PLACEHOLDER = re.compile(r"<value_(\d+)>", re.IGNORECASE)
+#: The longest a placeholder gets, so a stream holds back no more than this.
+_PLACEHOLDER_LENGTH = len("<value_999999>")
 _EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _NUMBER = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.])")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
@@ -54,15 +71,51 @@ def _normalise(column: object) -> str:
     return re.sub(r"[\s\-]+", "_", snake).lower()
 
 
+def _labels(name: object) -> list[str]:
+    """Each level of a column label: a MultiIndex column is a tuple of them."""
+    return [_normalise(part) for part in (name if isinstance(name, tuple) else (name,))]
+
+
 def _is_sensitive(name: object, series: pd.Series) -> bool:
-    label = _normalise(name)
-    if _PERSONAL.search(label) or _PERSON_NAME.match(label) or _IDENTIFIER.search(label):
+    if any(
+        _PERSONAL.search(label) or _PERSON_NAME.match(label) or _IDENTIFIER.search(label) for label in _labels(name)
+    ):
         return True
     if pd.api.types.is_numeric_dtype(series) or pd.api.types.is_datetime64_any_dtype(series):
         return False
     # Mostly-distinct text is an identifier or prose whatever it is called.
     sample = series.head(5_000).dropna()
     return len(sample) > 20 and sample.astype(str).nunique() > len(sample) * 0.5
+
+
+def _lookups(frames: list[pd.DataFrame]) -> dict[int, str]:
+    """Which frames are lookup tables, and the key column each is referenced by."""
+    found: dict[int, str] = {}
+    for f, frame in enumerate(frames):
+        if not 0 < len(frame) <= _LOOKUP_ROWS or frame.shape[1] > _LOOKUP_COLUMNS or not frame.columns.is_unique:
+            continue
+        labels = [label for name in frame.columns for label in _labels(name)]
+        if any(_PERSONAL.search(label) or _PERSON_NAME.match(label) or _PEOPLE.search(label) for label in labels):
+            continue
+        for name in frame.columns:
+            key = frame[name]
+            label = _normalise(name)
+            # A bare `id` names a different thing in every table.
+            if not _IDENTIFIER.search(label) or label in ("id", "uuid", "guid"):
+                continue
+            if key.isna().any() or not key.is_unique:
+                continue
+            if any(_is_sensitive(other, frame[other]) for other in frame.columns if other != name):
+                continue
+            for g, other_frame in enumerate(frames):
+                if g == f or len(other_frame) < _LOOKUP_REFERENCES * len(frame) or name not in other_frame.columns:
+                    continue
+                references = other_frame.iloc[:, list(other_frame.columns).index(name)]
+                if references.isin(key).mean() >= 0.9:
+                    found[f] = str(name)
+            if f in found:
+                break
+    return found
 
 
 def _cells(line: str) -> set[str]:
@@ -151,13 +204,15 @@ class _Matches:
             return False
 
 
-def _row_lines(lines: list[str], matches: _Matches, frames: list[pd.DataFrame]) -> set[int]:
+def _row_lines(lines: list[str], matches: _Matches, frames: list[pd.DataFrame], lookups: dict[int, str]) -> set[int]:
     dropped: set[int] = set()
     dumped: dict[tuple[int, int], dict[str, set[int]]] = {}
     labelled: dict[tuple[int, int], list[int]] = {}
     for number, line in enumerate(lines):
         cells = matches.per_line[number]
         for f, frame in enumerate(frames):
+            if f in lookups:
+                continue
             names = {str(column): c for c, column in enumerate(frame.columns)}
             # `{'a': 1, 'b': 2}`: a serialised record, whether or not it is in the data.
             if sum(f"'{name}':" in line or f'"{name}":' in line for name in names) >= 2:
@@ -173,6 +228,8 @@ def _row_lines(lines: list[str], matches: _Matches, frames: list[pd.DataFrame]) 
         if _STATISTIC.match(line):
             continue
         for (f, c), unique in matches.unique.items():
+            if f in lookups:
+                continue
             for cell in cells & unique.keys():
                 dumped.setdefault((f, c), {}).setdefault(cell, set()).add(number)
                 row = unique[cell]
@@ -190,7 +247,7 @@ def _row_lines(lines: list[str], matches: _Matches, frames: list[pd.DataFrame]) 
     return dropped
 
 
-def _sensitive_hits(frames: list[pd.DataFrame], matches: _Matches, source: str) -> set[str]:
+def _sensitive_hits(frames: list[pd.DataFrame], matches: _Matches, source: str, lookups: dict[int, str]) -> set[str]:
     """Values of sensitive columns that appear in ``source``, however they are laid out."""
     flat = " ".join(source.split()).lower()
     everything: set[str] = set().union(*matches.per_line) if matches.per_line else set()
@@ -198,7 +255,8 @@ def _sensitive_hits(frames: list[pd.DataFrame], matches: _Matches, source: str) 
     for f, frame in enumerate(frames):
         for c, name in enumerate(frame.columns):
             series = frame.iloc[:, c]
-            if not _is_sensitive(name, series):
+            # A lookup key names a group wherever it appears.
+            if str(name) in lookups.values() or not _is_sensitive(name, series):
                 continue
             if pd.api.types.is_numeric_dtype(series):
                 entry = matches.columns.get((f, c))
@@ -254,13 +312,33 @@ def _safe_error(source: str, frames: list[pd.DataFrame]) -> str:
     return f"{kind}: message withheld under schema-only policy{suffix}."
 
 
+def _mask(source: str, values: set[str], placeholders: dict[str, str] | None) -> str:
+    """``source`` with each of ``values`` and every email address masked."""
+
+    def replacement(match: re.Match[str]) -> str:
+        if placeholders is None:
+            return MASK
+        return placeholders.setdefault(match[0], f"<value_{len(placeholders) + 1}>")
+
+    for value in sorted(values, key=len, reverse=True):
+        pattern = r"(?<![\w.])" + r"\s+".join(map(re.escape, value.split())) + r"(?!\w|\.\d)"
+        source = re.sub(pattern, replacement, source, flags=re.IGNORECASE)
+    return _EMAIL.sub(replacement, source)
+
+
 def model_safe_execution_output(
     text: str | None,
     frames: Iterable[pd.DataFrame] = (),
     *,
     error: bool = False,
+    placeholders: dict[str, str] | None = None,
 ) -> str:
-    """``text`` as a schema-only model destination may see it."""
+    """``text`` as a schema-only model destination may see it.
+
+    With ``placeholders``, a masked value becomes ``<value_N>`` and the mapping
+    records it. Share one mapping across the parts of a prompt so a value keeps
+    its number.
+    """
     source = (text or "")[:_MAX_CHARS]
     if not source.strip():
         return source
@@ -272,13 +350,10 @@ def model_safe_execution_output(
 
     lines = source.splitlines()
     matches = _Matches(loaded, lines)
-    dropped = _row_lines(lines, matches, loaded)
+    lookups = _lookups(loaded)
+    dropped = _row_lines(lines, matches, loaded, lookups)
     kept = "\n".join(line for number, line in enumerate(lines) if number not in dropped)
-
-    for value in sorted(_sensitive_hits(loaded, matches, kept), key=len, reverse=True):
-        pattern = r"(?<![\w.])" + r"\s+".join(map(re.escape, value.split())) + r"(?!\w|\.\d)"
-        kept = re.sub(pattern, MASK, kept, flags=re.IGNORECASE)
-    kept = _EMAIL.sub(MASK, kept)
+    kept = _mask(kept, _sensitive_hits(loaded, matches, kept, lookups), placeholders)
 
     if not kept.strip():
         return WITHHELD
@@ -287,4 +362,55 @@ def model_safe_execution_output(
     return kept
 
 
-__all__ = ["MASK", "WITHHELD", "model_safe_execution_output"]
+def mask_values(
+    text: str | None,
+    frames: Iterable[pd.DataFrame] = (),
+    *,
+    placeholders: dict[str, str] | None = None,
+) -> str:
+    """``text`` with sensitive values masked and every line kept, for code."""
+    source = text or ""
+    if not source.strip():
+        return source
+    loaded = [frame for frame in frames if isinstance(frame, pd.DataFrame)]
+    matches = _Matches(loaded, source.splitlines())
+    return _mask(source, _sensitive_hits(loaded, matches, source, _lookups(loaded)), placeholders)
+
+
+def restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
+    """The values back in place of their placeholders. Local only."""
+    values = {token: value for value, token in placeholders.items()}
+    return _PLACEHOLDER.sub(lambda match: values.get(match[0].lower(), match[0]), text)
+
+
+class PlaceholderStream:
+    """``restore_placeholders`` over text that arrives in pieces."""
+
+    def __init__(self, placeholders: dict[str, str]) -> None:
+        self.placeholders = placeholders
+        self._held = ""
+
+    def feed(self, text: str) -> str:
+        if not self.placeholders:
+            return text
+        text = self._held + text
+        self._held = ""
+        opening = text.rfind("<")
+        # An unclosed "<" near the end may be a placeholder cut in half.
+        if opening >= 0 and ">" not in text[opening:] and len(text) - opening < _PLACEHOLDER_LENGTH:
+            text, self._held = text[:opening], text[opening:]
+        return restore_placeholders(text, self.placeholders)
+
+    def flush(self) -> str:
+        held, self._held = self._held, ""
+        return restore_placeholders(held, self.placeholders)
+
+
+__all__ = [
+    "MASK",
+    "WITHHELD",
+    "PlaceholderStream",
+    "mask_values",
+    "model_safe_execution_output",
+    "restore_placeholders",
+]

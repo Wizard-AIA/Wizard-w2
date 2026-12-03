@@ -769,6 +769,12 @@ class Session:
 
     # ------------------------------------------------------------------ #
     def append_message(self, role: str, content: str, meta: dict[str, Any] | None = None) -> int:
+        if (
+            role == "assistant"
+            and content
+            and any(self.data_policy.schema_only_for(h.name, h.origin) for h in list(self.datasets.values()))
+        ):
+            meta = {**(meta or {}), "model_safe": self._model_safe_reply(content)}
         return db_mgr.append_chat_message(self.id, role, content, meta)
 
     def history(self, limit: int | None = None) -> list[dict[str, Any]]:
@@ -785,6 +791,12 @@ class Session:
                 return text[:idx].strip() + " [...]"
         return truncated + " [...]"
 
+    def _model_safe_reply(self, text: str) -> str:
+        """An earlier reply as a schema-only model destination may see it."""
+        # An error message quotes values; the user's copy keeps it.
+        text = re.sub(r"(?m)^Last error: .*$", "Last error: withheld.", text)
+        return model_safe_execution_output(text, (handle.df for handle in self.datasets.values()))
+
     def _render_turn_state(
         self,
         message: dict[str, Any],
@@ -797,12 +809,11 @@ class Session:
         text = (message.get("content") or "").strip()
         if message["role"] != "assistant":
             return f"{speaker}: {self._compact_text(text, max(120, budget))}" if text else ""
-        if redact_sensitive and text:
-            # An error message quotes values; the user's copy keeps it.
-            text = re.sub(r"(?m)^Last error: .*$", "Last error: withheld.", text)
-            text = model_safe_execution_output(text, (handle.df for handle in self.datasets.values()))
-
         meta = message.get("meta") if isinstance(message.get("meta"), dict) else {}
+        if redact_sensitive and text:
+            # The copy made while its data was loaded comes first: a dataset
+            # removed since can no longer be matched against.
+            text = self._model_safe_reply(str(meta.get("model_safe") or text))
         msg_id = message.get("id")
         analysis = db_mgr.get_analysis_state(int(msg_id)) if msg_id is not None else None
         tags: list[str] = []

@@ -95,7 +95,7 @@ from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
 from src.core.data_mode import session_requires_redaction, tool_allowed, tool_refusal
 from src.core.execution import ExecutionResult
-from src.core.execution_output import model_safe_execution_output
+from src.core.execution_output import PlaceholderStream, mask_values, model_safe_execution_output
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
 from src.core.ingest.documents import select_small_documents
@@ -398,14 +398,31 @@ class AnalysisOrchestrator:
         return AnalysisOrchestrator._session_requires_redaction(session, session.models.provider_for(role))
 
     @staticmethod
-    def _output_for_model(session: Session, role: str, text: str | None, *, error: bool = False) -> str:
+    def _output_for_model(
+        session: Session,
+        role: str,
+        text: str | None,
+        *,
+        error: bool = False,
+        placeholders: dict[str, str] | None = None,
+    ) -> str:
         """Filter execution text only when this prompt's destination requires it."""
         if not AnalysisOrchestrator._redact_for(session, role):
             return text or ""
         if not text:
             return ""
         frames = [handle.df for handle in session.datasets.values()]
-        return model_safe_execution_output(text, frames, error=error)
+        return model_safe_execution_output(text, frames, error=error, placeholders=placeholders)
+
+    @staticmethod
+    def _code_for_model(
+        session: Session, role: str, code: str | None, *, placeholders: dict[str, str] | None = None
+    ) -> str:
+        """Code can quote values it filters on; mask those where the destination requires it."""
+        if not code or not AnalysisOrchestrator._redact_for(session, role):
+            return code or ""
+        frames = [handle.df for handle in session.datasets.values()]
+        return mask_values(code, frames, placeholders=placeholders)
 
     @staticmethod
     def _memory_policy_scope(session: Session) -> str:
@@ -2426,6 +2443,9 @@ class AnalysisOrchestrator:
         for example in few_shot_examples:
             if example.get("code"):
                 example["code"] = runtime_backend.rebind_workspace_paths(example["code"], session.id)
+                example["code"] = self._code_for_model(session, "worker", example["code"])
+            if example.get("task"):
+                example["task"] = self._code_for_model(session, "worker", example["task"])
 
         reference_documents = self._reference_documents(state, session, budget, "worker")
 
@@ -2862,7 +2882,7 @@ class AnalysisOrchestrator:
             asyncio.ensure_future(
                 self.council.adjudicate(
                     review_plan,
-                    state.code,
+                    self._code_for_model(session, "manager", state.code),
                     review_output,
                     session.models,
                     guard,
@@ -2969,25 +2989,31 @@ class AnalysisOrchestrator:
                 state.investigation.note_assumption(note)
                 await emit(emitter, EventType.ASSUMPTION, text=note, kind="dataset")
 
-        prompt = create_answer_prompt(
-            state.instruction,
-            state.code or "# No code was needed: this was answered from the dataset's schema and profile.",
-            self._output_for_model(session, "manager", state.output, error=bool(state.error)),
-            self._output_for_model(session, "manager", state.plan),
-            findings=[self._output_for_model(session, "manager", item) for item in state.investigation.findings],
-            assumptions=[self._output_for_model(session, "manager", item) for item in state.investigation.assumptions],
-            verification=self._output_for_model(session, "manager", state.verification),
-            critic_findings=[
-                self._output_for_model(session, "manager", entry["message"])
-                for entry in state.analysis.critic_findings
-                if entry["severity"] != "info"
+        # Values kept from the model are numbered, so its answer can name them
+        # and they are filled in here, for the person whose data it is.
+        placeholders: dict[str, str] = {}
+
+        def safe(text: str | None, *, error: bool = False) -> str:
+            return self._output_for_model(session, "manager", text, error=error, placeholders=placeholders)
+
+        code = state.code or "# No code was needed: this was answered from the dataset's schema and profile."
+        parts = {
+            "code": self._code_for_model(session, "manager", code, placeholders=placeholders),
+            "output": safe(state.output, error=bool(state.error)),
+            "plan": safe(state.plan),
+            "findings": [safe(item) for item in state.investigation.findings],
+            "assumptions": [safe(item) for item in state.investigation.assumptions],
+            "verification": safe(state.verification),
+            "critic_findings": [
+                safe(entry["message"]) for entry in state.analysis.critic_findings if entry["severity"] != "info"
             ],
-            confidence_verdict=(state.analysis.confidence or {}).get("verdict"),
-            confidence_reasons=[
-                self._output_for_model(session, "manager", str(reason))
-                for reason in (state.analysis.confidence or {}).get("reasons", [])
+            "confidence_verdict": (state.analysis.confidence or {}).get("verdict"),
+            "confidence_reasons": [
+                safe(str(reason)) for reason in (state.analysis.confidence or {}).get("reasons", [])
             ],
-        )
+        }
+        prompt = create_answer_prompt(state.instruction, **parts, placeholders=bool(placeholders))
+        restorer = PlaceholderStream(placeholders)
 
         chunks: list[str] = []
         provider = session.models.manager_provider or getattr(settings, "API_PROVIDER", "unknown")
@@ -3005,6 +3031,10 @@ class AnalysisOrchestrator:
                     # then read the deliberation as the result.
                     await emit(emitter, EventType.REASONING_DELTA, content=text)
                     continue
+                await emit_answer(restorer.feed(text))
+
+        async def emit_answer(text: str):
+            if text:
                 chunks.append(text)
                 await emit(emitter, EventType.CONTENT_DELTA, content=text)
 
@@ -3024,6 +3054,7 @@ class AnalysisOrchestrator:
                 session_id=session.id,
             )
             await emit_chunks(splitter.flush())
+            await emit_answer(restorer.flush())
             state.answer = "".join(chunks).strip()
         except LLMUnavailableError:
             # Falling back to raw output is strictly better than failing the turn.
@@ -3277,11 +3308,12 @@ class AnalysisOrchestrator:
         ):
             # Working memory feeds later plans. Unverified, blocked, or failed
             # turns must not poison future planning context.
+            # Filtered when stored, while the data it quotes is still loaded.
             working_memory.add_interaction(
                 instruction=state.instruction,
-                plan=state.plan,
-                code=state.code,
-                result=state.answer or state.output,
+                plan=self._output_for_model(session, "manager", state.plan),
+                code=self._code_for_model(session, "manager", state.code),
+                result=self._output_for_model(session, "manager", state.answer or state.output),
                 meta={"quality_score": quality.get("score", 100), "cached": state.from_cache},
                 session_id=session.id,
                 policy_scope=self._memory_policy_scope(session),

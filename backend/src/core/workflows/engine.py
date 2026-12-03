@@ -11,11 +11,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from src.config import settings
 from src.core.agent.consent import consent_broker
 from src.core.agent.dag import DAGNode, EdgePredicate, ExecutionDAG, NodeStatus
 from src.core.agent.events import Emitter, EventType, emit
 from src.core.agent.swarm import SpecialistRole, subagent_manager
+from src.core.data_mode import session_requires_redaction, should_redact
 from src.core.database import db_mgr
+from src.core.execution_output import model_safe_execution_output
 from src.core.infra.session_bus import session_bus
 from src.utils.logging import logger
 
@@ -159,6 +162,37 @@ def build_autonomous_dag(
     dag.add_edge("investigate", "synthesize")
     dag.add_edge("critic", "synthesize", predicate=EdgePredicate(kind="always"))
     return dag
+
+
+def _evidence(session: Session, result: Any) -> str:
+    """An upstream result as it may be written into a subagent's instruction.
+
+    The instruction reaches the planner and the coder, so one destination that
+    must not see rows decides for both. Rows from a connection belong to no
+    loaded dataset, which is why only an SQL step's summary goes then.
+    """
+    providers = (session.models.manager_provider, session.models.worker_provider)
+    from_connection = isinstance(result, dict) and str(result.get("source", "")).startswith("connection:")
+    redact = any(
+        session_requires_redaction(session, provider)
+        or (
+            from_connection
+            and should_redact(session.data_mode, session.data_policy, settings.resolve_provider(provider))
+        )
+        for provider in providers
+    )
+    if not redact:
+        return str(result)[:400]
+    if isinstance(result, dict) and "rows" in result:
+        return str(result.get("summary") or "")[:400]
+    text = next(
+        (str(result[key]) for key in ("summary", "output", "answer") if isinstance(result, dict) and result.get(key)),
+        "",
+    )
+    if not text:
+        return "completed; details withheld under schema-only policy."
+    frames = [handle.df for handle in session.datasets.values()]
+    return model_safe_execution_output(text, frames)[:400]
 
 
 class WorkflowEngine:
@@ -665,7 +699,7 @@ class WorkflowEngine:
         goal = str(node.payload.get("goal") or run.goal)
 
         upstream_evidence = [
-            f"[{edge.source_id}] {str(run.dag.nodes[edge.source_id].result)[:400]}"
+            f"[{edge.source_id}] {_evidence(session, run.dag.nodes[edge.source_id].result)}"
             for edge in run.dag.incoming_edges(node.id)
             if run.dag.nodes[edge.source_id].status == NodeStatus.COMPLETED
             and run.dag.nodes[edge.source_id].result is not None

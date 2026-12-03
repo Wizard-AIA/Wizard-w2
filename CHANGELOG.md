@@ -36,6 +36,10 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Security
 
+- Under `schema_only`, values could still reach a cloud model through workflow
+  SQL rows handed to a subagent, replies about a dataset since removed, working
+  memory, generated code shown to reviewers, stored examples and MultiIndex
+  column labels. All are filtered now.
 - The macOS sandbox no longer lets generated code read file metadata anywhere on
   the machine, or anything in `/etc` beyond the timezone file. In `require` mode
   the self-test now needs proof that an outbound connection was blocked, and its
@@ -85,6 +89,12 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   serve other machines; Redis stays on loopback regardless.
 
 ### Fixed
+
+- Under `schema_only` an answer said `<redacted>` where you should see your own
+  value. The model now gets a numbered placeholder that is filled in on your
+  machine.
+- A summary grouped by a small lookup table (workshops, branches) had its rows
+  withheld from the model, leaving holes in the answer.
 - A chat reply whose model call failed (data-mode violation, bad key, quota, unreachable provider) answered with a canned greeting and reported success. It now fails with the reason, and a hosted provider's error is no longer followed by advice to install a model.
 - Comparisons naming only the end of a compound column ("contract value" for `annual_contract_value`, "segments" for `customer_segment`) were treated as small talk.
 - The code prompt recommended duckdb, scikit-learn and statsmodels even on an install without them, so generated code failed on import. The advice is now conditional on what is installed, and mixed-format date columns have explicit parsing guidance.

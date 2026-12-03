@@ -910,6 +910,7 @@ def create_answer_prompt(
     critic_findings: list[str] | None = None,
     confidence_verdict: str | None = None,
     confidence_reasons: list[str] | None = None,
+    placeholders: bool = False,
 ) -> str:
     """Turns a completed investigation into a written answer.
 
@@ -966,6 +967,14 @@ def create_answer_prompt(
             "result as a settled answer.\n"
         )
 
+    placeholder_block = (
+        "\n<placeholders>\nA token like <value_1> stands for a value that was kept from you and is filled in "
+        "before the user reads your answer. Copy the token exactly wherever you would write that value. "
+        "Do not call it hidden, withheld or unknown.\n</placeholders>\n"
+        if placeholders
+        else ""
+    )
+
     return f"""<role>
 You are an Executive Analytics Consultant and Principal Data Communicator explaining finished analytical results to stakeholders.
 Synthesize the quantitative findings into a crisp, authoritative, and fact-grounded response.
@@ -984,7 +993,7 @@ Synthesize the quantitative findings into a crisp, authoritative, and fact-groun
 <execution_output>
 {trimmed}
 </execution_output>
-{verification_block}{assumptions_block}{critic_block}{confidence_block}
+{verification_block}{assumptions_block}{critic_block}{confidence_block}{placeholder_block}
 <instructions>
 1. Executive Lead: Answer the primary question directly in the very first sentence, citing the exact headline metrics from the execution output.
 2. Context & Interpretation: Provide 2-4 sentences of deep analytical interpretation: explain what the numbers mean, identify key drivers or notable trends, and highlight practical implications.

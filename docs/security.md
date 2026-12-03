@@ -53,6 +53,22 @@ compared with the loaded data rather than judged by its layout:
 - an error keeps its type, line number and any column or code name it mentions,
   not its message.
 
+A **lookup table** is exempt from the row rule, so a summary grouped by it keeps
+its labels: at most 30 rows and 6 columns, a unique `<thing>_id` key that
+another table repeats at least ten times per row on average, and nothing about
+people (no personal, person-name or customer, patient, employee and similar
+columns).
+
+In the **answer prompt** a masked value is a numbered placeholder
+(`<value_1>`). The model writes the placeholder and Wizard puts the value back
+on this machine, so the person reading sees it and the provider does not. The
+same number means the same value, which is all it tells the provider.
+
+The filter also covers the code shown to reviewers and the answer model,
+stored examples, working memory, earlier replies (including ones whose dataset
+has since been removed) and what a workflow step hands to a subagent. **What you
+type is sent as you typed it**, now and as conversation history.
+
 Computed summaries, grouped totals and category labels reach the model so it can
 answer. Local model calls and sessions with `schema_only` off get the original
 output, and the UI always shows it in full.
