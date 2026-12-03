@@ -95,7 +95,12 @@ from src.core.analysis.validation.base import ValidationContext
 from src.core.analysis.validation.registry import cache_key as validation_cache_key, run_validators
 from src.core.data_mode import session_requires_redaction, tool_allowed, tool_refusal
 from src.core.execution import ExecutionResult
-from src.core.execution_output import PlaceholderStream, mask_values, model_safe_execution_output
+from src.core.execution_output import (
+    PlaceholderStream,
+    mask_values,
+    model_safe_execution_output,
+    restore_placeholders,
+)
 from src.core.feedback_store import FeedbackStore
 from src.core.infra.session_bus import session_bus
 from src.core.ingest.documents import select_small_documents
@@ -203,6 +208,7 @@ class RunState:
     cache_scope: str = ""
     cached_answer: str | None = None
     cached_output_hash: str | None = None
+    verification_status: str = ""
     grounding_warnings: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     pending_approval: dict[str, Any] | None = None
@@ -2449,6 +2455,13 @@ class AnalysisOrchestrator:
 
         reference_documents = self._reference_documents(state, session, budget, "worker")
 
+        # Code written earlier can quote values this destination must not see.
+        # They are numbered, so revised code still carries them back here.
+        placeholders: dict[str, str] = {}
+
+        def safe_code(text: str | None) -> str | None:
+            return self._code_for_model(session, "worker", text, placeholders=placeholders) if text else text
+
         prompt = create_prompt(
             instruction,
             session.df,
@@ -2456,13 +2469,15 @@ class AnalysisOrchestrator:
             previous_error=self._output_for_model(session, "worker", state.error, error=True),
             catalog=session.catalog,
             few_shot_examples=few_shot_examples,
-            previous_code=previous_code if self.is_visual_revision(state.instruction, previous_code) else None,
+            previous_code=safe_code(previous_code)
+            if self.is_visual_revision(state.instruction, previous_code)
+            else None,
             session_id=session.id,
-            negative_example=negative_example,
+            negative_example=safe_code(negative_example),
             max_columns=budget.max_columns,
             redact=self._redact_for(session, "worker"),
             understanding=self._ensure_understanding(state, session),
-            failed_code=state.failed_code,
+            failed_code=safe_code(state.failed_code),
             tables=session.tables,
             active_table_key=session.active_handle.table_key if session.active_handle else None,
             reference_documents=reference_documents,
@@ -2478,7 +2493,7 @@ class AnalysisOrchestrator:
             data_mode=session.data_mode,
             session_id=session.id,
         )
-        state.code = self._extract_code(raw)
+        state.code = restore_placeholders(self._extract_code(raw), placeholders)
 
         await emit(emitter, EventType.STEP_END, id=step_id, ok=bool(state.code), duration_ms=state.elapsed_ms)
         if state.code:
@@ -2692,6 +2707,7 @@ class AnalysisOrchestrator:
                 status, detail = "inconclusive", output
 
         state.verification = detail
+        state.verification_status = status
         self._record_validation_evidence(state, status, detail)
         ctx = ValidationContext(
             instruction=state.instruction,
@@ -3246,9 +3262,18 @@ class AnalysisOrchestrator:
         """Persists what was learned and emits the terminal event."""
         columns = [str(c) for c in session.df.columns] if session.df is not None else []
 
-        if state.code and not state.error and not state.blocked and self._last_code_ran_ok(state):
+        # A repeat skips verification, so code it rejected is not remembered.
+        if (
+            state.code
+            and not state.error
+            and not state.blocked
+            and state.verification_status != "mismatch"
+            and self._last_code_ran_ok(state)
+        ):
             scope = state.cache_scope or self._cache_scope(session, state.route, state)
-            answer_is_cacheable = bool(state.answer and not state.grounding_warnings)
+            # A path in the answer belongs to this session only.
+            workspace = runtime_backend.workspace_for(session.id).as_posix()
+            answer_is_cacheable = bool(state.answer and not state.grounding_warnings and workspace not in state.answer)
             semantic_cache.add(
                 state.instruction,
                 columns,

@@ -769,11 +769,9 @@ class Session:
 
     # ------------------------------------------------------------------ #
     def append_message(self, role: str, content: str, meta: dict[str, Any] | None = None) -> int:
-        if (
-            role == "assistant"
-            and content
-            and any(self.data_policy.schema_only_for(h.name, h.origin) for h in list(self.datasets.values()))
-        ):
+        # Whatever the policy says now: it can be tightened after the data it
+        # would be matched against is gone.
+        if role == "assistant" and content and self.datasets:
             meta = {**(meta or {}), "model_safe": self._model_safe_reply(content)}
         return db_mgr.append_chat_message(self.id, role, content, meta)
 

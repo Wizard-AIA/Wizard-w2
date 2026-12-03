@@ -9,8 +9,8 @@ rows, so the output is compared with the loaded data instead:
 * an error keeps its type, line number and any column or code name it mentions.
 
 A small lookup table that another table points at many times over (two
-workshops behind hundreds of work orders) labels groups rather than records, so
-its rows pass. A masked value can be given a numbered placeholder instead, which
+workshops behind hundreds of work orders: `workshop_id`, `workshop_name`)
+labels groups rather than records, so its rows pass. A masked value can be given a numbered placeholder instead, which
 ``restore_placeholders`` swaps back on this machine before the user reads it.
 
 Best effort, not anonymisation: values the code transformed or derived are not
@@ -50,7 +50,9 @@ _IDENTIFIER = re.compile(r"(?:^|_)(id|uuid|guid)$")
 #: A table about people is never a lookup table, however small.
 _PEOPLE = re.compile(
     r"(?:^|_)(person|people|customer|client|patient|employee|staff|user|contact|member|student|teacher|doctor|"
-    r"manager|owner|agent|rep|seller|salesperson|driver|tenant|guest|passenger|donor|applicant|borrower)s?(?:$|_)"
+    r"manager|owner|agent|rep|seller|salesperson|driver|tenant|guest|passenger|donor|applicant|borrower|"
+    r"subject|participant|respondent|subscriber|holder|resident|household|account|child|parent|visitor|case)"
+    r"s?(?:$|_)"
 )
 _PLACEHOLDER = re.compile(r"<value_(\d+)>", re.IGNORECASE)
 #: The longest a placeholder gets, so a stream holds back no more than this.
@@ -97,13 +99,23 @@ def _lookups(frames: list[pd.DataFrame]) -> dict[int, str]:
         labels = [label for name in frame.columns for label in _labels(name)]
         if any(_PERSONAL.search(label) or _PERSON_NAME.match(label) or _PEOPLE.search(label) for label in labels):
             continue
+        # A number or a date describes one record; reference data is text.
+        text = [
+            name
+            for name in frame.columns
+            if not pd.api.types.is_numeric_dtype(frame[name]) and not pd.api.types.is_datetime64_any_dtype(frame[name])
+        ]
         for name in frame.columns:
             key = frame[name]
-            label = _normalise(name)
-            # A bare `id` names a different thing in every table.
-            if not _IDENTIFIER.search(label) or label in ("id", "uuid", "guid"):
+            # The table has to name the thing its key counts: `workshop_id`
+            # beside `workshop` or `workshop_name`. A bare `id` names nothing.
+            thing = re.fullmatch(r"(.+)_(?:id|uuid|guid|code|key)", _normalise(name))
+            if not thing or key.isna().any() or not key.is_unique:
                 continue
-            if key.isna().any() or not key.is_unique:
+            namings = {thing[1], *(f"{thing[1]}_{suffix}" for suffix in ("name", "label", "title", "type"))}
+            if not namings & {_normalise(other) for other in text if other != name}:
+                continue
+            if any(other != name and other not in text for other in frame.columns):
                 continue
             if any(_is_sensitive(other, frame[other]) for other in frame.columns if other != name):
                 continue

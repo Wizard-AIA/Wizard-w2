@@ -54,10 +54,13 @@ compared with the loaded data rather than judged by its layout:
   not its message.
 
 A **lookup table** is exempt from the row rule, so a summary grouped by it keeps
-its labels: at most 30 rows and 6 columns, a unique `<thing>_id` key that
-another table repeats at least ten times per row on average, and nothing about
-people (no personal, person-name or customer, patient, employee and similar
-columns).
+its labels. All of these must hold: at most 30 rows and 6 columns; a unique
+`<thing>_id` (or `_code`, `_key`) beside a text column that names the thing
+(`<thing>`, `<thing>_name`, `_label`, `_title`, `_type`); no numeric or date
+column besides the key; another table repeating the key at least ten times per
+row on average; and nothing about people (no personal or person-name column, no
+customer, patient, case, account and similar names). Such a table is treated as
+reference data: its labels reach the model.
 
 In the **answer prompt** a masked value is a numbered placeholder
 (`<value_1>`). The model writes the placeholder and Wizard puts the value back

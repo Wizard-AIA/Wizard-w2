@@ -36,6 +36,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Security
 
+- Code from a failed or earlier step is now filtered before a cloud worker sees
+  it; the values come back when its answer is run.
 - Under `schema_only`, values could still reach a cloud model through workflow
   SQL rows handed to a subagent, replies about a dataset since removed, working
   memory, generated code shown to reviewers, stored examples and MultiIndex
@@ -90,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Code that verification rejected is no longer cached, so a repeat cannot serve
+  its answer without the warning.
 - Under `schema_only` an answer said `<redacted>` where you should see your own
   value. The model now gets a numbered placeholder that is filled in on your
   machine.

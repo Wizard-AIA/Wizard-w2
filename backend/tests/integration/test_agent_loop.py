@@ -1182,3 +1182,23 @@ async def test_exact_repeat_reuses_answer_after_rerunning_cached_code(loaded_ses
     assert second_stub.prompts == []
     assert len(collector.of_type(EventType.OBSERVATION)) == 1
     assert len(collector.of_type(EventType.FINAL)) == 1
+
+
+async def test_code_that_verification_rejected_is_not_reused(loaded_session: Session, stub_llm) -> None:  # noqa: F811
+    """A repeat skips verification, so it would arrive without the warning."""
+    from src.core.database import db_mgr
+
+    stub_llm(
+        [
+            "1. Compute",
+            "```python\nprint('total', df['A'].sum())\n```",
+            "ACTION: answer\nGOAL: report",
+            "```python\nprint('MISMATCH: got 3, expected 4')\n```",
+            "The total is 15.",
+        ]
+    )
+
+    result = await orchestrator.run(session=loaded_session, instruction="total of column A", mode="auto")
+
+    assert any("not trustworthy" in warning for warning in result.warnings), result.warnings
+    assert [entry for entry in db_mgr.get_cache_entries() if entry["query"] == "total of column A"] == []
