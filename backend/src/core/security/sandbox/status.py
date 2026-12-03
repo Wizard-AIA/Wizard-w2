@@ -27,6 +27,11 @@ def confinement(backend: str) -> Confinement:
     outside the workspace and leaves reads alone.
     """
     if backend == "docker":
+        from src.core.tools.runtime import docker_problem
+
+        problem = docker_problem()
+        if problem:
+            return Confinement(False, "refused", f"{problem}, so code will not run")
         return Confinement(True, "docker", "a per-session Docker container")
     if backend != "host":
         return Confinement(False, "unconfined", "code runs inside the API process")

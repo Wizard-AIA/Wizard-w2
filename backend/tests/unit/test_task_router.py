@@ -49,7 +49,7 @@ def test_investigations_are_reasoning_heavy(instruction: str) -> None:
     assert classify_task_complexity(instruction) == TaskTier.REASONING_HEAVY
 
 
-def test_lightweight_routing_uses_an_installed_small_model(monkeypatch) -> None:
+def test_a_light_turn_never_picks_a_smaller_model_by_itself(monkeypatch) -> None:
     from src.core.llm import registry
 
     monkeypatch.setattr(settings, "FAST_MODEL_NAME", "", raising=False)
@@ -63,7 +63,11 @@ def test_lightweight_routing_uses_an_installed_small_model(monkeypatch) -> None:
         ],
     )
 
-    assert LLMProvider().model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT) == "qwen2.5:1.5b"
+    provider = LLMProvider()
+    assert provider.model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT) == provider.default_model_for(LLMRole.MANAGER)
+    # Only a fast model the user set takes light turns.
+    monkeypatch.setattr(settings, "FAST_MODEL_NAME", "qwen2.5:1.5b", raising=False)
+    assert provider.model_for_task(LLMRole.MANAGER, TaskTier.LIGHTWEIGHT) == "qwen2.5:1.5b"
 
 
 def test_a_model_pinned_in_the_environment_is_not_downscaled(monkeypatch) -> None:

@@ -947,7 +947,7 @@ def test_unready_sandbox_tears_down_container_and_bounds_ping_timeout(monkeypatc
     assert session._wait_ready(timeout=0.5) is True
     assert seen_timeouts and 0 < seen_timeouts[0] <= 0.5
 
-    # Under HOST_SANDBOX=require, an unready/failed Docker sandbox must block instead of falling back in-process.
+    # An unready/failed Docker sandbox must block instead of falling back in-process or to the host.
     from src.config import settings
     from src.core.tools import runtime as rt_mod, sandbox as sb_mod
 
@@ -957,7 +957,7 @@ def test_unready_sandbox_tears_down_container_and_bounds_ping_timeout(monkeypatc
     with monkeypatch.context() as scoped2:
         scoped2.setattr(SandboxSession, "_wait_ready", lambda self, timeout=15.0: False)
         scoped2.setattr(SandboxSession, "stop", lambda self: None)
-        with pytest.raises(DaemonUnavailableError, match="HOST_SANDBOX=require"):
+        with pytest.raises(DaemonUnavailableError, match="Code was not run"):
             rt_mod.get_runtime("blocked-docker-session")
 
 

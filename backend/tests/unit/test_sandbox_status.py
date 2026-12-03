@@ -59,7 +59,13 @@ def test_off_and_inprocess_never_probe(monkeypatch):
     monkeypatch.setattr(settings, "HOST_SANDBOX", "off")
     assert status.confinement("host").mechanism == "unconfined"
     assert status.confinement("inprocess").mechanism == "unconfined"
+    from src.core.tools import runtime as runtime_backend
+
+    monkeypatch.setattr(runtime_backend, "docker_problem", lambda: "")
     assert status.confinement("docker").enforced
+    monkeypatch.setattr(runtime_backend, "docker_problem", lambda: "Docker is not reachable")
+    refused = status.confinement("docker")
+    assert not refused.enforced and "will not run" in refused.detail
 
 
 def test_health_names_the_mechanism(monkeypatch):

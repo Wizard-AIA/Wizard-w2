@@ -24,34 +24,33 @@ from src.core.tools.daemon import PROBE_MODULES, render_daemon
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
     ("setting", "expected"),
-    [("inprocess", "inprocess"), ("host", "host"), ("docker", "host")],
+    [("inprocess", "inprocess"), ("host", "host"), ("docker", "docker")],
 )
 def test_backend_selection_follows_the_setting(monkeypatch, setting: str, expected: str) -> None:
-    """Unavailable Docker degrades to a host child, never unisolated exec."""
+    """The backend named is the backend used or refused, never swapped for another."""
     monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", setting, raising=False)
     assert runtime_backend.active_backend() == expected
 
 
-def test_docker_fallback_still_uses_host_when_containment_is_required(monkeypatch) -> None:
-    monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", "docker", raising=False)
-    monkeypatch.setattr("src.config.settings.HOST_SANDBOX", "require", raising=False)
-    monkeypatch.setattr("src.config.settings.SANDBOX_ENABLED", False, raising=False)
-
-    assert runtime_backend.active_backend() == "host"
-
-
-def test_docker_fallback_refuses_if_required_host_runtime_cannot_start(monkeypatch) -> None:
+@pytest.mark.parametrize("host_sandbox", ["off", "auto", "require"])
+@pytest.mark.parametrize("sandbox_enabled", [True, False])
+def test_chosen_docker_that_cannot_run_refuses_instead_of_using_the_host(
+    monkeypatch, host_sandbox: str, sandbox_enabled: bool
+) -> None:
     from src.core.tools.daemon import DaemonUnavailableError
     from src.core.tools.host_runtime import host_runtime_pool
+    from src.core.tools.sandbox import SandboxPool
 
     monkeypatch.setattr("src.config.settings.EXECUTION_BACKEND", "docker", raising=False)
-    monkeypatch.setattr("src.config.settings.HOST_SANDBOX", "require", raising=False)
-    monkeypatch.setattr("src.config.settings.SANDBOX_ENABLED", False, raising=False)
-    monkeypatch.setattr(host_runtime_pool, "get", lambda session_id, create: None)
-    monkeypatch.setattr(host_runtime_pool, "start_errors", {"session": "cannot enforce filesystem"})
+    monkeypatch.setattr("src.config.settings.HOST_SANDBOX", host_sandbox, raising=False)
+    monkeypatch.setattr("src.config.settings.SANDBOX_ENABLED", sandbox_enabled, raising=False)
+    monkeypatch.setattr(SandboxPool, "available", property(lambda self: False))
+    monkeypatch.setattr(host_runtime_pool, "get", lambda *a, **k: pytest.fail("moved to the host on its own"))
 
-    with pytest.raises(DaemonUnavailableError, match="HOST_SANDBOX=require"):
+    with pytest.raises(DaemonUnavailableError, match="change the execution backend to host yourself"):
         runtime_backend.get_runtime("session")
+    assert runtime_backend.get_runtime("session", create=False) is None
+    assert runtime_backend.docker_problem()
 
 
 def test_default_host_runtime_limit_allows_scientific_stack_virtual_memory(monkeypatch) -> None:

@@ -89,11 +89,13 @@ async def health_ready() -> JSONResponse:
     # An OS sandbox is not the container confinement the production profile
     # promises. Keep it useful for development while making the production
     # readiness contract precise and fail-closed.
-    if settings.ENV == "prod" and backend != "docker":
+    if settings.ENV == "prod" and not (backend == "docker" and confined.enforced):
         checks["execution_confinement"] = "docker backend required for production readiness"
         is_ready = False
+    elif backend == "docker" and confined.enforced:
+        checks["execution_confinement"] = "ok"
     else:
-        checks["execution_confinement"] = "ok" if backend == "docker" else f"{confined.mechanism}: {confined.detail}"
+        checks["execution_confinement"] = f"{confined.mechanism}: {confined.detail}"
 
     try:
         with db_mgr._read() as conn:

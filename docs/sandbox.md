@@ -17,9 +17,9 @@
   `RLIMIT_AS` is deliberately left off here — Docker already enforces the
   ceiling, and a soft limit inside a hard-limited cgroup turns an OOM kill into
   a confusing `MemoryError`.
-- If the Docker daemon is unavailable, `EXECUTION_BACKEND=docker` degrades to
-  the host subprocess. `HOST_SANDBOX=require` still refuses to run if that host
-  cannot apply the required filesystem and network boundaries.
+- If the Docker daemon is unavailable, or its container cannot start,
+  `EXECUTION_BACKEND=docker` refuses to run code and says why. Wizard never moves
+  the work to the host on its own: change the backend yourself if you want that.
 - The image tag carries the tier (`settings.sandbox_image`), so switching
   `SANDBOX_TIER` builds a new image instead of reusing one with different
   libraries.

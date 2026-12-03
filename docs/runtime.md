@@ -32,8 +32,8 @@ finds none.
 validator.
 
 Docker is opt-in: reached only when named. Naming it on a machine with no
-reachable daemon degrades to `host` with an announced warning (not silently to
-`inprocess`).
+reachable daemon refuses to run code and says why; it is never swapped for `host`
+or `inprocess`.
 
 `ExecutionResult.isolation` (`container` / `os-sandbox` / `process` / `none`)
 is what the UI keys on; `sandboxed` is derived from it.

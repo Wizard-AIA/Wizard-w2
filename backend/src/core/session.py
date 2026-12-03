@@ -956,6 +956,8 @@ class Session:
         ask for, so it falls back to the backend's static claim.
         """
         static_isolation = isolation_for(backend)
+        if backend == "docker" and (problem := runtime_backend.docker_problem()):
+            return {"sandboxed": False, "detail": f"{problem}, so code will not run"}
         if backend != "host" or not settings.HOST_SANDBOX or settings.HOST_SANDBOX == "off":
             return {"sandboxed": static_isolation in ("container", "os-sandbox"), "detail": "unreported"}
 

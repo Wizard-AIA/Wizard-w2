@@ -255,46 +255,22 @@ class LLMProvider:
         model: str | None = None,
         provider: str | None = None,
     ) -> str:
-        """Resolve a model for a turn, downscaling only safe manager work.
+        """The model for a turn: the user's pick, else the role's default.
 
-        Explicit per-session and environment model choices always win. For an
-        unpinned manager on a lightweight request, the provider is queried for
-        an installed small model. If none exists, normal model discovery is
-        used, so routing can never turn an available request into a failure.
+        A lightweight manager turn uses ``FAST_MODEL_NAME`` when the user set one.
+        Wizard never picks a smaller model by itself.
         """
         configured = (model or "").strip()
-        if role != LLMRole.MANAGER or task_tier != TaskTier.LIGHTWEIGHT or configured:
-            return configured or self.default_model_for(role, provider)
-
-        resolved_provider = settings.resolve_provider(provider)
-        matches_default_provider = resolved_provider == settings.resolve_provider(None)
-        fast_name = settings.FAST_MODEL_NAME.strip() if matches_default_provider else ""
-        # MODEL_NAME is a choice too: only FAST_MODEL_NAME may take over from it.
-        if matches_default_provider and not fast_name and settings.MODEL_NAME.strip():
-            return settings.MODEL_NAME.strip()
-        from src.core.llm.registry import model_registry
-
-        try:
-            models = model_registry.list_models(provider=resolved_provider)
-            installed = {entry.name for entry in models}
-            if fast_name and fast_name in installed:
-                return fast_name
-
-            for entry in models:
-                if "embedding" in entry.capabilities or "vision" in entry.capabilities:
-                    continue
-                parameter_size = str(entry.parameter_size or "").strip().upper().rstrip("B")
-                try:
-                    is_small = 0 < float(parameter_size) <= 4
-                except ValueError:
-                    is_small = bool(
-                        re.search(r"(?:^|[-_:])(?:0?\.\d+|[1-4](?:\.\d+)?)b(?:$|[-_:])", entry.name.lower())
-                    )
-                if is_small:
-                    return entry.name
-        except Exception as exc:  # pragma: no cover - discovery is best effort
-            logger.debug("Fast model discovery failed", provider=provider, error=str(exc))
-
+        if configured:
+            return configured
+        fast_name = settings.FAST_MODEL_NAME.strip()
+        if (
+            fast_name
+            and role == LLMRole.MANAGER
+            and task_tier == TaskTier.LIGHTWEIGHT
+            and settings.resolve_provider(provider) == settings.resolve_provider(None)
+        ):
+            return fast_name
         return self.default_model_for(role, provider)
 
     def resolve(

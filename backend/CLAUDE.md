@@ -155,7 +155,7 @@ orient (plan) → [plan gate] → loop → verify → answer
 
 - `CodeExecutor.execute` is the **only** way generated code reaches an interpreter.
 - Three backends: `host` (default, subprocess), `docker` (container), `inprocess` (guarded exec, test/dev only).
-- Docker is **opt-in**; unreachable daemon degrades to `host` with a warning.
+- Docker is **opt-in**; when it is chosen and cannot run, code is refused. Wizard never moves it to `host`.
 - **Any path to generated code must come from `runtime.workspace_path(session_id, name)`** — a literal `/workspace` only exists in containers.
 - Both real backends run the **same daemon** over the same protocol. See [docs/runtime.md](../docs/runtime.md).
 

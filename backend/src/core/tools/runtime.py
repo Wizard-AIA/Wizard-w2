@@ -11,8 +11,8 @@ inprocess    Guarded ``exec`` in the API process. No isolation; CI and locked-do
 ===========  ====================================================================
 
 Docker is reached only when ``EXECUTION_BACKEND=docker`` names it. Asking for a
-container and not having one falls back to the host subprocess. If the host
-cannot provide required containment, ``HOST_SANDBOX=require`` refuses execution.
+container and not having one refuses to run code and says why: where code runs is
+the user's choice, so Wizard never moves it to the host on its own.
 
 The choice is made per call rather than cached, because Docker can appear or
 disappear while the app is running and the answer to "where does code run" has
@@ -65,27 +65,30 @@ def resolve_workspace_dir(session_id: str):
 
 
 def active_backend() -> BackendName:
-    """Which backend a new session would use right now.
+    """Which backend the settings name, whether or not it can run right now.
 
-    ``inprocess`` is reported only when spawning is forbidden outright, which is
-    an honest answer rather than a fallback hidden behind an availability flag.
+    ``inprocess`` is reported when spawning is forbidden outright, which is an
+    honest answer rather than a fallback hidden behind an availability flag.
     """
-    if settings.EXECUTION_BACKEND == "inprocess":
-        return "inprocess"
-
-    if settings.EXECUTION_BACKEND == "docker":
-        from src.core.tools.sandbox import sandbox_pool
-
-        if settings.SANDBOX_ENABLED and sandbox_pool.available:
-            return "docker"
-        # Asked for by name and not there. The host subprocess is still isolated
-        # from the API process and applies HOST_SANDBOX policy when configured.
-        from src.utils.logging import logger
-
-        logger.warning("Docker was requested but is unreachable; falling back to the host runtime")
-        return "host" if settings.host_backend_allowed else "inprocess"
-
+    if settings.EXECUTION_BACKEND in ("docker", "inprocess"):
+        return settings.EXECUTION_BACKEND
     return "host" if settings.host_backend_allowed else "inprocess"
+
+
+def docker_problem() -> str:
+    """Why the chosen Docker backend cannot run code, or "" when it can."""
+    if not settings.SANDBOX_ENABLED:
+        return "SANDBOX_ENABLED=false turns containers off"
+    from src.core.tools.sandbox import sandbox_pool
+
+    return "" if sandbox_pool.available else "Docker is not reachable"
+
+
+def _refusal(reason: str) -> str:
+    return (
+        f"Code was not run: Docker is chosen as the execution backend and {reason}. "
+        "Fix Docker and try again, or change the execution backend to host yourself."
+    )
 
 
 def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
@@ -93,7 +96,8 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
 
     A ``None`` here is not an error: it means execution falls through to the
     in-process interpreter, which :class:`~src.core.execution.CodeExecutor`
-    handles.
+    handles. A chosen Docker backend never returns that ``None`` when asked to
+    create: it raises.
     """
     backend = active_backend()
 
@@ -101,18 +105,12 @@ def get_runtime(session_id: str, create: bool = True) -> DaemonClient | None:
         from src.core.tools.daemon import DaemonUnavailableError
         from src.core.tools.sandbox import sandbox_pool
 
-        runtime = sandbox_pool.get(session_id, create=create)
+        problem = docker_problem()
+        runtime = None if problem else sandbox_pool.get(session_id, create=create)
         if runtime is not None or not create:
             return runtime
-        if settings.HOST_SANDBOX == "require":
-            reason = sandbox_pool.start_errors.get(session_id, "the Docker sandbox failed to start")
-            raise DaemonUnavailableError(f"Code was not run (HOST_SANDBOX=require): {reason}")
-        if session_id in sandbox_pool.unready:
-            # Docker was chosen for isolation; a slow container must not mean none at all.
-            raise DaemonUnavailableError(
-                f"Code was not run: {sandbox_pool.start_errors.get(session_id)} Please try again."
-            )
-        return None
+        problem = problem or str(sandbox_pool.start_errors.get(session_id) or "its container failed to start")
+        raise DaemonUnavailableError(_refusal(problem.rstrip(".")))
 
     if backend == "host":
         from src.core.tools.host_runtime import host_runtime_pool
