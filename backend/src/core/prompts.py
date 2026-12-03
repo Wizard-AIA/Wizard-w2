@@ -970,7 +970,9 @@ def create_answer_prompt(
     placeholder_block = (
         "\n<placeholders>\nA token like <value_1> stands for a value that was kept from you and is filled in "
         "before the user reads your answer. Copy the token exactly wherever you would write that value. "
-        "Do not call it hidden, withheld or unknown.\n</placeholders>\n"
+        "Do not call it hidden, withheld or unknown. A token stands only for the value it replaced: "
+        "never invent or number a new one, and never put one where a figure is missing. A figure that is "
+        "not in the output was not computed; say that.\n</placeholders>\n"
         if placeholders
         else ""
     )

@@ -21,6 +21,7 @@ What changed
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -597,6 +598,33 @@ def safe_write_feather(df: pd.DataFrame, path: Path) -> bool:
             logger.warning("Feather write failed after coercion", error=str(exc))
             raise
         return False
+
+
+def write_as_named(df: pd.DataFrame, path: Path) -> None:
+    """Writes ``df`` in the format ``path``'s extension promises.
+
+    Generated code opens an upload by its own name, so ``sales.parquet`` has to
+    hold Parquet and not CSV text. Unknown extensions are written as CSV.
+    """
+    suffix = path.suffix.lower()
+    if suffix in PARQUET_LIKE:
+        try:
+            df.to_parquet(path, index=False)
+        except Exception:
+            # Mixed object columns have no Parquet type; text always does.
+            text = df.select_dtypes(include=["object", "string", "category"]).columns
+            df.astype(dict.fromkeys(text, str)).to_parquet(path, index=False)
+    elif suffix in FEATHER_LIKE:
+        safe_write_feather(df, path)
+    elif suffix in EXCEL_LIKE:
+        # Through a buffer: pandas picks a writer by extension and has none for .xls.
+        buffer = io.BytesIO()
+        df.to_excel(buffer, index=False, engine="openpyxl")
+        path.write_bytes(buffer.getvalue())
+    elif suffix in JSON_LIKE:
+        df.to_json(path, orient="records", date_format="iso", lines=suffix != ".json")
+    else:
+        df.to_csv(path, index=False, sep="\t" if suffix == ".tsv" else ",")
 
 
 def json_safe_records(df: pd.DataFrame) -> list[dict[str, Any]]:

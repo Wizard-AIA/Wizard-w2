@@ -175,6 +175,21 @@ def test_zero_gemini_quota_is_not_presented_as_a_transient_rate_limit() -> None:
     assert "switch to 'gemini-2.5-flash'" in message
 
 
+def test_a_per_minute_free_tier_limit_is_not_reported_as_no_quota() -> None:
+    message = clean_llm_error_message(
+        "429 Quota exceeded for metric: generate_content_free_tier_requests, limit: 10, "
+        "model: gemini-2.5-flash. Please retry in 57.1s",
+        provider="gemini",
+    )
+    assert "0 free-tier quota" not in message
+    assert "retry in 57.1s" in message
+
+
+def test_zero_quota_advice_never_names_the_model_that_has_none() -> None:
+    message = clean_llm_error_message("429 limit: 0, model: gemini-2.5-flash", provider="gemini")
+    assert "switch to 'gemini-2.5-flash'" not in message
+
+
 # --------------------------------------------------------------------------- #
 # Cloud providers, resolved through the same path as the local ones
 # --------------------------------------------------------------------------- #

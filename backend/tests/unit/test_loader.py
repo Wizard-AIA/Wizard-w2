@@ -22,6 +22,7 @@ from src.core.ingest.loader import (
     normalize_number_columns,
     safe_write_feather,
     sanitize_columns,
+    write_as_named,
 )
 
 
@@ -384,3 +385,38 @@ def test_identifier_like_digits_are_not_turned_into_numbers(identifier: str) -> 
     out = normalize_number_columns(pd.DataFrame({"code": [identifier, "7"]}))
 
     assert out["code"].tolist() == [identifier, "7"]
+
+
+@pytest.mark.parametrize(
+    ("name", "reader"),
+    [
+        ("t.csv", pd.read_csv),
+        ("t.tsv", lambda path: pd.read_csv(path, sep="\t")),
+        ("t.parquet", pd.read_parquet),
+        ("t.feather", pd.read_feather),
+        ("t.xlsx", pd.read_excel),
+        ("t.xls", pd.read_excel),
+        ("t.json", pd.read_json),
+        ("t.jsonl", lambda path: pd.read_json(path, lines=True)),
+        ("sales", pd.read_csv),
+    ],
+)
+def test_a_dataset_written_by_name_opens_as_that_format(tmp_path: Path, name: str, reader) -> None:
+    """A .parquet upload was saved as CSV text, so generated code could not open it."""
+    frame = pd.DataFrame({"region": ["East", "West"], "revenue": [10.5, 20.0]})
+
+    write_as_named(frame, tmp_path / name)
+
+    pd.testing.assert_frame_equal(reader(tmp_path / name), frame, check_dtype=False)
+
+
+def test_mixed_columns_still_make_a_parquet_file(tmp_path: Path) -> None:
+    write_as_named(pd.DataFrame({"mixed": [1, "two"]}), tmp_path / "m.parquet")
+
+    assert pd.read_parquet(tmp_path / "m.parquet")["mixed"].tolist() == ["1", "two"]
+
+
+def test_a_session_upload_is_readable_under_its_own_name(session) -> None:
+    session.add_dataset("tickets.parquet", pd.DataFrame({"cost": [1.5, 2.5]}))
+
+    assert pd.read_parquet(session.workspace / "tickets.parquet")["cost"].tolist() == [1.5, 2.5]

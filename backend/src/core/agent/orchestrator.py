@@ -3080,6 +3080,14 @@ class AnalysisOrchestrator:
         if not state.answer:
             state.answer = state.output or "The analysis completed but produced no output."
 
+        if restorer.unknown:
+            note = (
+                f"The answer referred to {len(restorer.unknown)} value(s) the code never printed; "
+                "they are shown as n/a."
+            )
+            state.warnings.append(note)
+            await emit(emitter, EventType.WARNING, content=note)
+
         await self._check_grounding(state, emitter, session=session)
 
     @staticmethod

@@ -106,6 +106,9 @@ _SMALL_MODEL = re.compile(r"(?:^|[-_:])(?:0?\.\d+|[1-4](?:\.\d+)?)b(?:$|[-_:])")
 _GATEWAY_STATUS = re.compile(r"(?:error code|status(?: code)?)\W{0,3}50[34]\b|\b50[34] (?:service|gateway)", re.I)
 
 
+_ZERO_LIMIT = re.compile(r"\blimit: 0\b")
+
+
 def clean_llm_error_message(err: Exception | str, provider: str = "", model: str = "") -> str:
     """Formats raw LLM exceptions, HTTP 429 quota errors, and API gateway responses into clean messages."""
     raw = str(err).strip()
@@ -123,11 +126,14 @@ def clean_llm_error_message(err: Exception | str, provider: str = "", model: str
         model_match = re.search(r"model:? ([\w\.-]+)", raw)
         target_model = model_match.group(1) if model_match else (model or "selected model")
 
-        if "gemini" in (provider or target_model).lower() and ("limit: 0" in raw or "free_tier" in raw):
+        # "free_tier" alone names every free-tier rate limit, including the
+        # ordinary per-minute one; only a limit of zero means no quota at all.
+        if "gemini" in (provider or target_model).lower() and _ZERO_LIMIT.search(raw):
+            advice = "switch models" if target_model == "gemini-2.5-flash" else "switch to 'gemini-2.5-flash'"
             return (
                 f"Quota limit exceeded for '{target_model}' on Google Gemini{retry_delay}. "
                 "This model has 0 free-tier quota on your project. "
-                "Please switch to 'gemini-2.5-flash' in Settings / Models."
+                f"Please {advice} in Settings / Models."
             )
         return (
             f"Rate limit or quota exceeded for '{target_model}' on {provider or 'provider'}{retry_delay}. "

@@ -45,7 +45,7 @@ from src.core.ingest.documents import (
     DocumentHit,
     search_documents as rank_document_chunks,
 )
-from src.core.ingest.loader import safe_write_feather
+from src.core.ingest.loader import safe_write_feather, write_as_named
 from src.core.llm.usage import usage_ledger
 from src.core.permissions import PermissionState
 from src.core.security.untrusted_context import ContextKind, UntrustedContext, render_untrusted_context
@@ -521,7 +521,6 @@ class Session:
         generations_dir.mkdir(parents=True, exist_ok=True)
         gen_path = generations_dir / f"{handle.table_key}_v{handle.generation}_{handle.content_hash[:8]}.feather"
         try:
-            handle.df.to_csv(workspace / handle.name, index=False)
             safe_write_feather(handle.df, tables_dir / f"{handle.table_key}.feather")
             safe_write_feather(handle.df, gen_path)
             if is_active:
@@ -534,6 +533,11 @@ class Session:
                     )
         except Exception as exc:
             logger.error("Failed to materialize dataset into workspace", dataset=handle.name, error=str(exc))
+        try:
+            write_as_named(handle.df, workspace / handle.name)
+        except Exception as exc:
+            # The tables above are already readable; only the copy by name is missing.
+            logger.error("Failed to write dataset under its own name", dataset=handle.name, error=str(exc))
         return str(gen_path)
 
     # ------------------------------------------------------------------ #

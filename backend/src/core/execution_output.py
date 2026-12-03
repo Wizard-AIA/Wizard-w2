@@ -396,10 +396,15 @@ def restore_placeholders(text: str, placeholders: dict[str, str]) -> str:
 
 
 class PlaceholderStream:
-    """``restore_placeholders`` over text that arrives in pieces."""
+    """``restore_placeholders`` over text that arrives in pieces.
+
+    A model can number tokens it was never given, usually for figures that were
+    not computed. Those read ``n/a`` and are counted in ``unknown``.
+    """
 
     def __init__(self, placeholders: dict[str, str]) -> None:
         self.placeholders = placeholders
+        self.unknown: set[str] = set()
         self._held = ""
 
     def feed(self, text: str) -> str:
@@ -411,11 +416,22 @@ class PlaceholderStream:
         # An unclosed "<" near the end may be a placeholder cut in half.
         if opening >= 0 and ">" not in text[opening:] and len(text) - opening < _PLACEHOLDER_LENGTH:
             text, self._held = text[:opening], text[opening:]
-        return restore_placeholders(text, self.placeholders)
+        return self._restore(text)
 
     def flush(self) -> str:
         held, self._held = self._held, ""
-        return restore_placeholders(held, self.placeholders)
+        return self._restore(held)
+
+    def _restore(self, text: str) -> str:
+        def unknown(match: re.Match[str]) -> str:
+            self.unknown.add(match[0].lower())
+            return "n/a"
+
+        if not self.placeholders:
+            return text
+        known = {token.lower() for token in self.placeholders.values()}
+        checked = _PLACEHOLDER.sub(lambda m: m[0] if m[0].lower() in known else unknown(m), text)
+        return restore_placeholders(checked, self.placeholders)
 
 
 __all__ = [

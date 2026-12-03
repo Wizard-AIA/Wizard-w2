@@ -92,6 +92,13 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- A Parquet, Excel, JSON or TSV upload was saved in the sandbox as CSV text
+  under its own name, so code that opened it by name failed. Each is now written
+  in its own format.
+- Under schema-only, an answer could show internal tokens such as `<value_7>` for
+  figures the code never printed. They now read `n/a`, with a warning.
+- A per-minute Gemini free-tier limit was reported as "0 free-tier quota". Only a
+  limit of zero says that now.
 - Revenue stored as text like `$4,378.22` could be silently counted as zero. The
   model is now told which columns, in every loaded table, hold formatted numbers.
 - Running the test suite rewrote `backend/.env`, leaving the host sandbox and the

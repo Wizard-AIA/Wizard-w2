@@ -237,3 +237,21 @@ def test_workflow_evidence_is_whole_when_every_model_is_local(session) -> None:
     session.add_dataset("orders.csv", _orders())
 
     assert "ORD-00007" in _evidence(session, {"output": "ORD-00007 paid late"})
+
+
+@pytest.mark.parametrize("size", [1, 3, 200])
+def test_a_token_the_model_made_up_never_reaches_the_user(size: int) -> None:
+    """A live answer read "<value_7>%" for figures its code never printed."""
+    stream = PlaceholderStream({"ACC-00001": "<value_1>"})
+    text = "Top account <value_1>, Q2 rate <value_7>%, Q3 <VALUE_8>."
+
+    shown = "".join(stream.feed(text[i : i + size]) for i in range(0, len(text), size)) + stream.flush()
+
+    assert shown == "Top account ACC-00001, Q2 rate n/a%, Q3 n/a."
+    assert stream.unknown == {"<value_7>", "<value_8>"}
+
+
+def test_text_is_untouched_when_nothing_was_masked() -> None:
+    stream = PlaceholderStream({})
+
+    assert stream.feed("<value_3>") + stream.flush() == "<value_3>"
