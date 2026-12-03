@@ -27,6 +27,9 @@ class WorkingMemory:
         result: str,
         meta: dict[str, Any] | None = None,
         session_id: str | None = None,
+        *,
+        project_id: str = "",
+        policy_scope: str = "",
     ):
         embedding = None
         try:
@@ -43,6 +46,9 @@ class WorkingMemory:
             meta=meta,
             session_id=session_id,
             embedding=embedding,
+            encoder_id=embedding_service.encoder_id,
+            project_id=project_id,
+            policy_scope=policy_scope,
         )
 
     def search(self, query: str, limit: int = 3, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -54,11 +60,17 @@ class WorkingMemory:
     def recent(self, timespan_seconds: int, session_id: str | None = None) -> list[dict[str, Any]]:
         return db_mgr.get_recent_memories(session_id=session_id, timespan_seconds=timespan_seconds)
 
-    def get_context_string(self, query: str, session_id: str | None = None) -> str:
+    def get_context_string(
+        self,
+        query: str,
+        session_id: str | None = None,
+        *,
+        policy_scope: str | None = None,
+    ) -> str:
         """Prompt block of semantically relevant prior interactions."""
         from src.core.rag.retriever import context_retriever
 
-        return context_retriever.build_context_block(query, session_id)
+        return context_retriever.build_context_block(query, session_id, policy_scope=policy_scope)
 
     def prune(self, keep_last: int = 500):
         db_mgr.prune_memories(keep_last=keep_last)

@@ -625,6 +625,12 @@ class Settings(BaseSettings):
     SESSION_TTL_SECONDS: int = 60 * 60 * 6
     SESSION_MAX_ACTIVE: int = 32
     SESSION_HISTORY_TURNS: int = 8
+    SESSION_HISTORY_BUDGET_CHARS: int = 4000
+    #: Explicitly trusted advisory instruction file (single path; never walked from workspaces).
+    WIZARD_INSTRUCTIONS_FILE: str = ""
+    WIZARD_INSTRUCTIONS_MAX_CHARS: int = 4000
+    #: Default per-endpoint concurrent inference cap when local models cannot co-reside.
+    LOCAL_ENDPOINT_MAX_CONCURRENT: int = 1
 
     # Retrieval / RAG
     # Skips the sentence-transformers download entirely and uses the hashing

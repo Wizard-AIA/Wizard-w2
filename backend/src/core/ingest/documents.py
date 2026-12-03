@@ -141,10 +141,15 @@ class ContextDocument:
     chunks: list[DocumentChunk] = field(default_factory=list)
     source_format: str = "txt"
     content_hash: str = ""
+    generation: int = 1
 
     def __post_init__(self) -> None:
         if not self.content_hash:
             self.content_hash = hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+
+    @property
+    def generation_id(self) -> str:
+        return f"{self.name}:v{self.generation}:{self.content_hash[:8]}"
 
     @property
     def char_count(self) -> int:
@@ -155,6 +160,8 @@ class ContextDocument:
         return {
             "name": self.name,
             "content_hash": self.content_hash,
+            "generation": self.generation,
+            "generation_id": self.generation_id,
             "chars": self.char_count,
             "chunks": len(self.chunks),
             "source_format": self.source_format,

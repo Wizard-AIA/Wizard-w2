@@ -90,9 +90,9 @@ def import_target(
         # Prefixed so the UI can say where a table came from without parsing its
         # name, and so `DatasetSummary` carries the provenance for free.
         source_format=f"connection:{spec.kind}",
+        origin=spec.name,
         make_active=make_active,
     )
-    handle.origin = spec.name
 
     SchemaRegistry.register_dataframe(name, frame, session_id=session.id)
     session.executor.reload_dataset()

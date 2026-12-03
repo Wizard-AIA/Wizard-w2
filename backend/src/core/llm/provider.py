@@ -629,8 +629,12 @@ class LLMProvider:
         client = self.get_client(spec)
         if client is None:
             raise LLMUnavailableError(self._unavailable_message(spec))
+        from src.core.llm.admission import endpoint_admission
+
+        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
         try:
-            response = client.invoke(prompt)
+            with endpoint_admission.hold_sync(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                response = client.invoke(prompt)
             text = self._extract_text(response)
             self._record(spec, role, session_id, response, prompt, text)
             return text
@@ -656,8 +660,12 @@ class LLMProvider:
         client = self.get_client(spec)
         if client is None:
             raise LLMUnavailableError(self._unavailable_message(spec))
+        from src.core.llm.admission import endpoint_admission
+
+        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
         try:
-            response = await client.ainvoke(prompt)
+            async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                response = await client.ainvoke(prompt)
             text = self._extract_text(response)
             self._record(spec, role, session_id, response, prompt, text)
             return text
@@ -705,16 +713,20 @@ class LLMProvider:
 
         # Usage arrives on one chunk, usually the last. Held so the whole stream
         # is booked exactly once, which is what `test_turn_cost` pins.
+        from src.core.llm.admission import endpoint_admission
+
+        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
         produced: list[str] = []
         counted: Any = None
         try:
-            async for chunk in client.astream(prompt):
-                text = self._extract_text(chunk)
-                if getattr(chunk, "usage_metadata", None) or getattr(chunk, "response_metadata", None):
-                    counted = chunk
-                if text:
-                    produced.append(text)
-                    yield text
+            async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+                async for chunk in client.astream(prompt):
+                    text = self._extract_text(chunk)
+                    if getattr(chunk, "usage_metadata", None) or getattr(chunk, "response_metadata", None):
+                        counted = chunk
+                    if text:
+                        produced.append(text)
+                        yield text
         except Exception as exc:
             cleaned = clean_llm_error_message(exc, provider=spec.provider, model=spec.model)
             logger.error("LLM streaming failed", provider=spec.provider, model=spec.model, error=cleaned)
@@ -788,7 +800,11 @@ class LLMProvider:
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{base64_png}"}},
             ]
         )
-        response = await client.ainvoke([message])
+        from src.core.llm.admission import endpoint_admission
+
+        co_resident = self.resident_plan(spec.provider).co_resident if spec.provider in LOCAL_PROVIDERS else None
+        async with endpoint_admission.hold_async(spec.provider, base_url=spec.base_url, co_resident=co_resident):
+            response = await client.ainvoke([message])
         text = self._extract_text(response).strip()
         self._record(spec, LLMRole.VISION, session_id, response, base64_png, text)
         return text

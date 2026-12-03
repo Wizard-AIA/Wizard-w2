@@ -38,7 +38,12 @@ from src.core.data_mode import DataPolicy, normalize as normalize_data_mode
 from src.core.database import db_mgr
 from src.core.execution import CodeExecutor, isolation_for
 from src.core.infra.session_bus import session_bus
-from src.core.ingest.documents import ContextDocument, DocumentHit, search_documents as rank_document_chunks
+from src.core.ingest.documents import (
+    ContextDocument,
+    DocumentChunk,
+    DocumentHit,
+    search_documents as rank_document_chunks,
+)
 from src.core.ingest.loader import safe_write_feather
 from src.core.llm.usage import usage_ledger
 from src.core.permissions import PermissionState
@@ -87,6 +92,7 @@ class DatasetHandle:
     #: so one data-policy decision can cover every table from a source, including
     #: tables imported later — see `DataPolicy.schema_only_for`.
     origin: str = ""
+    generation: int = 1
 
     @property
     def table_key(self) -> str:
@@ -109,6 +115,11 @@ class DatasetHandle:
         digest.update(pd.util.hash_pandas_object(self.df, index=True).values.tobytes())
         return digest.hexdigest()
 
+    @property
+    def generation_id(self) -> str:
+        """Immutable generation identifier tying table key, monotonic version, and content hash."""
+        return f"{self.table_key}:v{self.generation}:{self.content_hash[:8]}"
+
     def summary(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -120,6 +131,9 @@ class DatasetHandle:
             "profile": self.profile,
             "loaded_at": self.loaded_at,
             "origin": self.origin,
+            "generation": self.generation,
+            "generation_id": self.generation_id,
+            "content_hash": self.content_hash,
         }
 
 
@@ -186,10 +200,18 @@ class TaskState:
 
 
 class Session:
-    def __init__(self, session_id: str):
+    def __init__(
+        self,
+        session_id: str,
+        *,
+        persist: bool = True,
+        created_at: float | None = None,
+        last_seen: float | None = None,
+    ):
         self.id = session_id
-        self.created_at = time.time()
-        self.last_seen = time.time()
+        now = time.time()
+        self.created_at = now if created_at is None else created_at
+        self.last_seen = now if last_seen is None else last_seen
         self.datasets: dict[str, DatasetHandle] = {}
         self.documents: dict[str, ContextDocument] = {}
         self.active_dataset: str | None = None
@@ -206,6 +228,7 @@ class Session:
         self.executor = CodeExecutor(session_id)
         self.task = TaskState()
         self._lock = threading.Lock()
+        self._persisted = persist
         # Composite ids of subagents spawned from a `parallel` action (Milestone
         # 7). A subagent is a scoped child, not a new top-level session -- it
         # never appears in `SessionManager._sessions` -- so nothing else walks
@@ -218,6 +241,22 @@ class Session:
         self._understanding_cache = _BoundedCache()
         self._validation_cache = _BoundedCache()
         self._verification_cache = _BoundedCache()
+        if persist:
+            self.sync_persisted_state(status="active")
+
+    def sync_persisted_state(self, status: str = "active") -> None:
+        """Writes this session's durable registration and configuration metadata to SQLite."""
+        self._persisted = True
+        db_mgr.upsert_session(
+            self.id,
+            created_at=self.created_at,
+            last_seen=self.last_seen,
+            active_dataset=self.active_dataset,
+            data_mode=self.data_mode,
+            data_policy=self.data_policy.to_dict(),
+            models=self.models.to_dict(),
+            status=status,
+        )
 
     # ------------------------------------------------------------------ #
     # Task state. See `TaskState`.
@@ -243,6 +282,8 @@ class Session:
         self.task.pending_instruction = instruction if awaiting_plan else ""
         self.task.status = "awaiting_plan" if awaiting_plan else "idle"
         self.task.workflow = ""
+        if self._persisted:
+            self.sync_persisted_state(status="active")
 
     def reset_task(self) -> None:
         """Drops what a task leaves behind. Called when its premise changes.
@@ -289,18 +330,27 @@ class Session:
         if row is None:
             return None
         meta = row.get("meta") or {}
+        message_id = row.get("id")
         steps = [str(step.get("goal", "")).strip() for step in meta.get("steps", []) if isinstance(step, dict)]
+        evidence_ids: list[str] = []
+        if message_id is not None:
+            graph = db_mgr.get_evidence_graph(int(message_id))
+            evidence_ids = [f"run:{message_id}:{node['id']}" for node in (graph.get("nodes") or [])[:8]]
         return {
             "instruction": self._compact_text(str(meta.get("instruction", "")), 300),
             "answer": self._compact_text(str(row.get("content", "")), budget // 2),
             "code": self._compact_text(str(meta.get("code", "")), budget // 2),
             "steps": [goal for goal in steps if goal][:8],
             "workflow": str(meta.get("workflow", "")),
+            "dataset_generations": [h.generation_id for h in self.datasets.values()],
+            "evidence_ids": evidence_ids,
         }
 
     # ------------------------------------------------------------------ #
     def touch(self):
         self.last_seen = time.time()
+        if self._persisted:
+            db_mgr.set_session_status(self.id, "active", last_seen=self.last_seen)
 
     def get_cached_understanding(self, key: str) -> dict[str, Any] | None:
         return self._understanding_cache.get(key)
@@ -361,15 +411,19 @@ class Session:
         catalog: dict[str, Any] | None = None,
         profile: dict[str, Any] | None = None,
         source_format: str = "csv",
+        origin: str = "",
         make_active: bool = True,
     ) -> DatasetHandle:
-        """Registers a dataset and materialises it into the session workspace."""
+        """Registers an immutable dataset generation and materialises it into the session workspace."""
+        generation = db_mgr.next_dataset_generation(self.id, name) if self._persisted else 1
         handle = DatasetHandle(
             name=name,
             df=df,
             catalog=catalog or {},
             profile=profile or {},
             source_format=source_format,
+            origin=origin,
+            generation=generation,
         )
         with self._lock:
             self.datasets[name] = handle
@@ -378,7 +432,25 @@ class Session:
         self.touch()
         if make_active:
             self.reset_task()
-        self._materialize(handle, is_active=self.active_dataset == name)
+        artifact_path = self._materialize(handle, is_active=self.active_dataset == name)
+        if self._persisted:
+            db_mgr.save_dataset_generation(
+                generation_id=handle.generation_id,
+                session_id=self.id,
+                name=handle.name,
+                table_key=handle.table_key,
+                generation=handle.generation,
+                content_hash=handle.content_hash,
+                row_count=int(len(handle.df)),
+                col_count=int(len(handle.df.columns)),
+                source_format=handle.source_format,
+                origin=handle.origin,
+                artifact_path=artifact_path,
+                catalog=handle.catalog,
+                profile=handle.profile,
+                loaded_at=handle.loaded_at,
+            )
+            self.sync_persisted_state(status="active")
         return handle
 
     def set_active(self, name: str) -> bool:
@@ -389,6 +461,8 @@ class Session:
             self.active_dataset = name
         self.reset_task()
         self._materialize(handle, is_active=True)
+        if self._persisted:
+            self.sync_persisted_state(status="active")
         self.executor.reload_dataset()
         return True
 
@@ -404,6 +478,9 @@ class Session:
             self.data_policy.forget(name)
         self.reset_task()
         db_mgr.delete_schema(name, session_id=self.id)
+        if self._persisted:
+            db_mgr.mark_dataset_removed(self.id, name)
+            self.sync_persisted_state(status="active")
         for suffix in ("", ".feather"):
             (self.workspace / f"{name}{suffix}").unlink(missing_ok=True)
         (self.workspace / "tables" / f"{handle.table_key}.feather").unlink(missing_ok=True)
@@ -412,24 +489,25 @@ class Session:
         self.executor.reload_dataset()
         return True
 
-    def _materialize(self, handle: DatasetHandle, is_active: bool):
-        """Writes the frame where the sandbox can read it.
+    def _materialize(self, handle: DatasetHandle, is_active: bool) -> str:
+        """Writes the frame where the sandbox can read it plus an immutable generation snapshot.
 
         Every dataset is written as ``tables/<name>.feather``, which the daemon
         preloads into the ``tables`` dict, and the active one is additionally
-        written as ``dataset.feather`` to become ``df``. Cross-table questions
-        need every table in the namespace at once: previously only the active
-        frame was loaded and the others were merely *mentioned* in the prompt as
-        filenames the model might choose to read, which it usually did not, and
-        got wrong when it did.
+        written as ``dataset.feather`` to become ``df``. Immutable snapshots under
+        ``generations/`` let session rehydration restore exact table versions.
         """
         workspace = self.workspace
         workspace.mkdir(parents=True, exist_ok=True)
         tables_dir = workspace / "tables"
         tables_dir.mkdir(parents=True, exist_ok=True)
+        generations_dir = workspace / "generations"
+        generations_dir.mkdir(parents=True, exist_ok=True)
+        gen_path = generations_dir / f"{handle.table_key}_v{handle.generation}_{handle.content_hash[:8]}.feather"
         try:
             handle.df.to_csv(workspace / handle.name, index=False)
             safe_write_feather(handle.df, tables_dir / f"{handle.table_key}.feather")
+            safe_write_feather(handle.df, gen_path)
             if is_active:
                 dtypes_preserved = safe_write_feather(handle.df, workspace / "dataset.feather")
                 handle.df.to_csv(workspace / "dataset.csv", index=False)
@@ -440,6 +518,7 @@ class Session:
                     )
         except Exception as exc:
             logger.error("Failed to materialize dataset into workspace", dataset=handle.name, error=str(exc))
+        return str(gen_path)
 
     # ------------------------------------------------------------------ #
     # Subagents (Milestone 7)
@@ -541,14 +620,33 @@ class Session:
         return bool(self.documents)
 
     def add_document(self, document: ContextDocument) -> ContextDocument:
+        if self._persisted:
+            document.generation = db_mgr.next_document_generation(self.id, document.name)
         with self._lock:
             self.documents[document.name] = document
         self.touch()
+        if self._persisted:
+            db_mgr.save_document_generation(
+                generation_id=document.generation_id,
+                session_id=self.id,
+                name=document.name,
+                generation=document.generation,
+                content_hash=document.content_hash,
+                source_format=document.source_format,
+                text=document.text,
+                chunks=[chunk.to_dict() for chunk in document.chunks],
+                loaded_at=time.time(),
+            )
+            self.sync_persisted_state(status="active")
         return document
 
     def remove_document(self, name: str) -> bool:
         with self._lock:
-            return self.documents.pop(name, None) is not None
+            removed = self.documents.pop(name, None) is not None
+        if removed and self._persisted:
+            db_mgr.mark_document_removed(self.id, name)
+            self.sync_persisted_state(status="active")
+        return removed
 
     def search_documents(self, query: str, limit: int | None = None) -> list[DocumentHit]:
         """Passages from the attached references that bear on ``query``."""
@@ -671,25 +769,121 @@ class Session:
                 return text[:idx].strip() + " [...]"
         return truncated + " [...]"
 
-    def history_prompt(self, limit: int | None = None, *, redact_sensitive: bool = False) -> str:
-        """Render recent history as explicitly untrusted prompt data."""
-        messages = self.history(limit)
+    def _render_turn_state(
+        self,
+        message: dict[str, Any],
+        *,
+        budget: int,
+        redact_sensitive: bool = False,
+    ) -> str:
+        """Deterministically renders one history turn inside ``budget`` chars while keeping structured state."""
+        speaker = "User" if message["role"] == "user" else "Assistant"
+        text = (message.get("content") or "").strip()
+        if message["role"] != "assistant":
+            return f"{speaker}: {self._compact_text(text, max(120, budget))}" if text else ""
+
+        meta = message.get("meta") if isinstance(message.get("meta"), dict) else {}
+        msg_id = message.get("id")
+        analysis = db_mgr.get_analysis_state(int(msg_id)) if msg_id is not None else None
+        tags: list[str] = []
+
+        # Dataset generations & scope (prefer historical turn snapshot when recorded)
+        gen_labels = list(meta.get("dataset_generations") or []) or [h.generation_id for h in self.datasets.values()]
+        if gen_labels:
+            tags.append(f"datasets=[{', '.join(gen_labels[:4])}]")
+
+        workflow = str(meta.get("workflow") or "").strip()
+        if workflow:
+            tags.append(f"workflow={workflow}")
+
+        # Methods / validations / steps
+        methods: list[str] = []
+        if isinstance(analysis, dict):
+            for val in analysis.get("validations") or []:
+                if isinstance(val, dict) and val.get("name"):
+                    methods.append(str(val["name"]))
+        if not methods:
+            for step in meta.get("steps") or []:
+                if isinstance(step, dict) and step.get("goal"):
+                    methods.append(str(step["goal"])[:60])
+        if methods:
+            tags.append(f"methods=[{', '.join(dict.fromkeys(methods[:4]))}]")
+
+        # Hypotheses & run-qualified EvidenceGraph IDs
+        if isinstance(analysis, dict):
+            hyps = (analysis.get("hypotheses") or {}).get("items") or []
+            if hyps:
+                hyp_summary = [f"{h.get('id', 'h')}:{h.get('status', 'open')}" for h in hyps[:3] if isinstance(h, dict)]
+                if hyp_summary:
+                    tags.append(f"hypotheses=[{', '.join(hyp_summary)}]")
+            ev_nodes = (analysis.get("evidence") or {}).get("nodes") or {}
+            if ev_nodes and msg_id is not None:
+                ev_ids = [f"run:{msg_id}:{nid}" for nid in list(ev_nodes)[:6]]
+                tags.append(f"evidence=[{', '.join(ev_ids)}]")
+
+        header = f"[{' | '.join(tags)}]" if tags else ""
+        if not text and not header:
+            return ""
+        if redact_sensitive and text:
+            # Preserve structured analytical state metadata without re-sending raw values under schema_only.
+            text_budget = max(80, min(220, budget - len(header) - 16))
+            compacted = self._compact_text(text, text_budget)
+        else:
+            remaining = max(120, budget - len(header) - 16)
+            compacted = self._compact_text(text, remaining) if text else ""
+        if header and compacted:
+            return f"{speaker} {header}: {compacted}"
+        if header:
+            return f"{speaker} {header}"
+        return f"{speaker}: {compacted}"
+
+    def history_prompt(
+        self,
+        limit: int | None = None,
+        *,
+        redact_sensitive: bool = False,
+        budget_chars: int | None = None,
+    ) -> str:
+        """Render recent history deterministically within a character budget as untrusted prompt data."""
+        messages = db_mgr.get_chat_messages(
+            self.id,
+            limit=limit or settings.SESSION_HISTORY_TURNS * 2,
+            include_meta=True,
+        )
         if not messages:
             return ""
-        lines = []
-        for message in messages:
-            speaker = "User" if message["role"] == "user" else "Assistant"
-            text = (message["content"] or "").strip()
-            if text:
-                text = self._compact_text(text)
-                rendered, _ = render_untrusted_context(
-                    UntrustedContext(ContextKind.HISTORY, speaker.lower(), f"{speaker}: {text}"),
-                    redact_sensitive=redact_sensitive,
-                )
-                lines.append(rendered.strip())
-        if not lines:
+        total_budget = max(500, budget_chars or settings.SESSION_HISTORY_BUDGET_CHARS)
+        n = len(messages)
+        # Allocate larger budgets to recent turns and select newest-first so old messages drop first.
+        weights = [1 + (idx * 2 // max(1, n - 1)) for idx in range(n)]
+        total_weight = max(1, sum(weights))
+        wrapper_overhead = 260
+        selected: list[str] = []
+        used = len("\n<conversation_history>\n\n</conversation_history>\n")
+        for idx in range(n - 1, -1, -1):
+            message = messages[idx]
+            remaining_total = max(0, total_budget - used)
+            if remaining_total < wrapper_overhead + 80 and selected:
+                break
+            turn_budget = min(
+                remaining_total, max(wrapper_overhead + 80, (total_budget * weights[idx]) // total_weight)
+            )
+            body_budget = max(80, turn_budget - wrapper_overhead)
+            body = self._render_turn_state(message, budget=body_budget, redact_sensitive=redact_sensitive)
+            if not body:
+                continue
+            speaker = "user" if message["role"] == "user" else "assistant"
+            rendered, _ = render_untrusted_context(
+                UntrustedContext(ContextKind.HISTORY, speaker, body),
+                redact_sensitive=redact_sensitive,
+            )
+            block = rendered.strip()
+            selected.append(block)
+            used += len(block) + 1
+        if not selected:
             return ""
-        return "\n<conversation_history>\n" + "\n".join(lines) + "\n</conversation_history>\n"
+        selected.reverse()
+        return "\n<conversation_history>\n" + "\n".join(selected) + "\n</conversation_history>\n"
 
     # ------------------------------------------------------------------ #
     def describe(self) -> dict[str, Any]:
@@ -752,34 +946,43 @@ class Session:
     def set_data_mode(self, mode: str) -> str:
         """Switches the mode and returns what it actually became."""
         self.data_mode = normalize_data_mode(mode)
+        if self._persisted:
+            self.sync_persisted_state(status="active")
         return self.data_mode
 
+    def evict_runtime(self) -> None:
+        """Releases runtime processes, caches, and in-memory frames while preserving durable SQLite state."""
+        session_bus.publish(self.id, {"type": "session_evicted", "session_id": self.id})
+        consent_broker.abandon(self.id)
+        for child_id in list(self._subagent_ids):
+            self.release_subagent_runtime(child_id)
+        runtime_backend.release_runtime(self.id)
+        runtime_backend.forget_capabilities(self.id)
+        from src.core.infra.turn_locks import release_turn_lock
+
+        release_turn_lock(self.id)
+        if self._persisted:
+            db_mgr.set_session_status(self.id, "evicted", last_seen=self.last_seen)
+        with self._lock:
+            self.datasets.clear()
+            self.documents.clear()
+            self.active_dataset = None
+
     def dispose(self):
-        """Releases the container and forgets persisted rows for this session."""
+        """Explicitly deletes the session, releasing runtimes and removing all persisted rows."""
         session_bus.publish(self.id, {"type": "session_disposed", "session_id": self.id})
-        # A pending consent question (`ConsentBroker._pending`) is keyed by
-        # session id, not held on the `Session` -- a TTL reap or a capacity
-        # eviction of a session with an approval still outstanding (the
-        # client disconnected without ever answering it, so no `resolve` or
-        # `abandon` call was ever made) would otherwise leave that future
-        # parked forever, since nothing else revisits a disposed session.
-        # `dispose()` is the one chokepoint every eviction path already
-        # funnels through (`drop`, `reap_expired`, `_enforce_capacity`), so
-        # it is where abandoning it belongs.
         consent_broker.abandon(self.id)
         from src.core.agent.swarm import subagent_manager
 
         subagent_manager.forget_session(self.id)
-        # Any subagent still alive at session end (a turn cancelled mid-fan-out,
-        # a crash) would otherwise leak its process/container until this
-        # process exits, since a subagent never appears in `SessionManager`.
         for child_id in list(self._subagent_ids):
             self.dispose_subagent(child_id)
         runtime_backend.release_runtime(self.id)
         runtime_backend.forget_capabilities(self.id)
         usage_ledger.forget(self.id)
         db_mgr.delete_session_data(self.id)
-        from src.api.deps import release_turn_lock
+        shutil.rmtree(runtime_backend.workspace_for(self.id), ignore_errors=True)
+        from src.core.infra.turn_locks import release_turn_lock
 
         release_turn_lock(self.id)
         with self._lock:
@@ -812,7 +1015,7 @@ class SubagentSession:
 
 
 class SessionManager:
-    """Owns the session lifecycle: creation, lookup, TTL reaping and eviction."""
+    """Owns the session lifecycle: creation, lookup, durable rehydration, eviction, and deletion."""
 
     def __init__(self):
         self._sessions: dict[str, Session] = {}
@@ -823,7 +1026,7 @@ class SessionManager:
         with self._lock:
             self._sessions[session.id] = session
         logger.info("Session created", session=session.id, active=len(self._sessions))
-        self._enforce_capacity()
+        self._enforce_capacity(exclude=session.id)
         session_bus.publish(session.id, {"type": "session_created", "session_id": session.id})
         return session
 
@@ -833,6 +1036,93 @@ class SessionManager:
         session = self._sessions.get(session_id)
         if session is not None:
             session.touch()
+            return session
+        record = db_mgr.get_session_record(session_id)
+        if record is None:
+            return None
+        return self._rehydrate(record)
+
+    def _rehydrate(self, record: dict[str, Any]) -> Session:
+        """Restores a durable session and its immutable dataset/document generations from SQLite."""
+        session_id = record["id"]
+        now = time.time()
+        session = Session(
+            session_id,
+            persist=False,
+            created_at=float(record.get("created_at") or now),
+            last_seen=now,
+        )
+        session.data_mode = normalize_data_mode(str(record.get("data_mode") or settings.data_mode))
+        policy_raw = record.get("data_policy") or {}
+        session.data_policy = DataPolicy(
+            schema_only=bool(policy_raw.get("schema_only", settings.DATA_SCHEMA_ONLY)),
+            per_dataset=dict(policy_raw.get("per_dataset") or {}),
+        )
+        models_raw = record.get("models") or {}
+        session.models = ModelPreferences(
+            manager=models_raw.get("manager"),
+            worker=models_raw.get("worker"),
+            vision=models_raw.get("vision"),
+            temperature=models_raw.get("temperature"),
+            manager_provider=models_raw.get("manager_provider"),
+            worker_provider=models_raw.get("worker_provider"),
+            vision_provider=models_raw.get("vision_provider"),
+        )
+
+        for ds in db_mgr.list_active_dataset_generations(session_id):
+            artifact = Path(ds["artifact_path"]) if ds.get("artifact_path") else None
+            fallback_table = session.workspace / "tables" / f"{ds['table_key']}.feather"
+            source = artifact if (artifact and artifact.exists()) else fallback_table
+            if not source.exists():
+                continue
+            try:
+                frame = pd.read_feather(source)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to rehydrate dataset generation", session=session_id, name=ds["name"], error=str(exc)
+                )
+                continue
+            handle = DatasetHandle(
+                name=ds["name"],
+                df=frame,
+                catalog=dict(ds.get("catalog") or {}),
+                profile=dict(ds.get("profile") or {}),
+                source_format=str(ds.get("source_format") or "csv"),
+                loaded_at=float(ds.get("loaded_at") or now),
+                origin=str(ds.get("origin") or ""),
+                generation=int(ds.get("generation") or 1),
+            )
+            session.datasets[ds["name"]] = handle
+
+        for doc in db_mgr.list_active_document_generations(session_id):
+            chunks = [DocumentChunk(**chunk) for chunk in (doc.get("chunks") or []) if isinstance(chunk, dict)]
+            context_doc = ContextDocument(
+                name=doc["name"],
+                text=str(doc.get("text") or ""),
+                chunks=chunks,
+                source_format=str(doc.get("source_format") or "txt"),
+                content_hash=str(doc.get("content_hash") or ""),
+                generation=int(doc.get("generation") or 1),
+            )
+            session.documents[doc["name"]] = context_doc
+
+        requested_active = record.get("active_dataset")
+        if requested_active and requested_active in session.datasets:
+            session.active_dataset = requested_active
+        elif session.datasets:
+            session.active_dataset = next(iter(session.datasets))
+
+        for name, handle in session.datasets.items():
+            session._materialize(handle, is_active=(name == session.active_dataset))
+
+        session.sync_persisted_state(status="active")
+        with self._lock:
+            existing = self._sessions.get(session_id)
+            if existing is not None:
+                return existing
+            self._sessions[session_id] = session
+        self._enforce_capacity(exclude=session_id)
+        logger.info("Rehydrated durable session", session=session_id, datasets=len(session.datasets))
         return session
 
     def get_or_create(self, session_id: str | None = None) -> Session:
@@ -842,38 +1132,56 @@ class SessionManager:
             return session
         return self.create()
 
+    def resume(self, session_id: str) -> Session | None:
+        """Explicitly resumes an active or runtime-evicted durable session."""
+        return self.get(session_id)
+
+    def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Lists durable registered sessions ordered by most recent activity."""
+        return db_mgr.list_sessions(limit=limit)
+
     def drop(self, session_id: str) -> bool:
         with self._lock:
             session = self._sessions.pop(session_id, None)
         if session is None:
-            return False
+            record = db_mgr.get_session_record(session_id)
+            if record is None:
+                return False
+            runtime_backend.release_runtime(session_id)
+            runtime_backend.forget_capabilities(session_id)
+            usage_ledger.forget(session_id)
+            db_mgr.delete_session_data(session_id)
+            shutil.rmtree(runtime_backend.workspace_for(session_id), ignore_errors=True)
+            logger.info("Session dropped from durable store", session=session_id)
+            return True
         session.dispose()
         logger.info("Session dropped", session=session_id)
         return True
 
     def reap_expired(self) -> int:
-        """Disposes sessions idle beyond the TTL. Returns how many were reaped."""
+        """Evicts runtime processes for sessions idle beyond the TTL while keeping durable history."""
         cutoff = time.time() - settings.SESSION_TTL_SECONDS
         with self._lock:
             expired = [sid for sid, session in self._sessions.items() if session.last_seen < cutoff]
             sessions = [self._sessions.pop(sid) for sid in expired]
         for session in sessions:
-            session.dispose()
+            session.evict_runtime()
         if sessions:
-            logger.info("Reaped idle sessions", count=len(sessions))
+            logger.info("Evicted idle session runtimes", count=len(sessions))
         return len(sessions)
 
-    def _enforce_capacity(self):
-        """Evicts the least-recently-seen session past the configured cap."""
+    def _enforce_capacity(self, *, exclude: str | None = None):
+        """Evicts runtimes of the least-recently-seen sessions past the configured cap."""
         with self._lock:
             overflow = len(self._sessions) - settings.SESSION_MAX_ACTIVE
             if overflow <= 0:
                 return
-            ordered = sorted(self._sessions.values(), key=lambda s: s.last_seen)
+            candidates = [s for s in self._sessions.values() if s.id != exclude]
+            ordered = sorted(candidates, key=lambda s: s.last_seen)
             victims = [self._sessions.pop(s.id) for s in ordered[:overflow]]
         for session in victims:
-            logger.warning("Evicting session to stay within capacity", session=session.id)
-            session.dispose()
+            logger.warning("Evicting session runtime to stay within capacity", session=session.id)
+            session.evict_runtime()
 
     def shutdown(self):
         with self._lock:
