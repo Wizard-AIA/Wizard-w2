@@ -1227,6 +1227,13 @@ class AnalysisOrchestrator:
         skills_block = await self._consult_skills(state, session, emitter)
 
         policy_scope = self._memory_policy_scope(session)
+        # Every lookup of stored work embeds the question, so none runs on the loop.
+        memory = await asyncio.to_thread(
+            working_memory.get_context_string,
+            state.instruction,
+            session_id=session.id,
+            policy_scope=policy_scope,
+        )
         prompt = create_planning_prompt(
             state.instruction,
             session.df,
@@ -1236,15 +1243,7 @@ class AnalysisOrchestrator:
             # distill means it thinks twice -- once natively and once to order --
             # for a plan that the loop is about to revise from real output anyway.
             mode="fast" if state.mode == "fast" or budget.tier == "compact" else "standard",
-            memory_context=self._output_for_model(
-                session,
-                "manager",
-                working_memory.get_context_string(
-                    state.instruction,
-                    session_id=session.id,
-                    policy_scope=policy_scope,
-                ),
-            ),
+            memory_context=self._output_for_model(session, "manager", memory),
             previous_code=(
                 self._code_for_model(session, "manager", previous_code)
                 if self.is_visual_revision(state.instruction, previous_code)
@@ -1438,6 +1437,9 @@ class AnalysisOrchestrator:
         force_code: bool = False,
     ):
         """Runs the observe -> decide -> act loop until the agent answers."""
+        if settings.SKILLS_ENABLED:
+            # The first load embeds every skill: on the event loop it freezes every session.
+            await asyncio.to_thread(lambda: skill_registry.any_installed)
         allowed = self._allowed_actions(session, budget)
 
         for iteration in range(start_iteration, budget.iterations + 1):
@@ -2505,7 +2507,7 @@ class AnalysisOrchestrator:
             )
 
         columns = [str(c) for c in session.df.columns]
-        negative = context_retriever.retrieve_trajectories(state.instruction, columns)
+        negative = await asyncio.to_thread(context_retriever.retrieve_trajectories, state.instruction, columns)
         negative_example = runtime_backend.rebind_workspace_paths(negative.text, session.id) if negative else None
 
         # Stored examples can carry another session's workspace path the same
@@ -2513,7 +2515,7 @@ class AnalysisOrchestrator:
         # in as an <avoid_this>/few-shot block, a small model can imitate the
         # literal path into otherwise-fresh code rather than treat it as
         # illustrative.
-        few_shot_examples = self.feedback.get_similar_examples(state.instruction)
+        few_shot_examples = await asyncio.to_thread(self.feedback.get_similar_examples, state.instruction)
         for example in few_shot_examples:
             if example.get("code"):
                 example["code"] = runtime_backend.rebind_workspace_paths(example["code"], session.id)
@@ -3427,14 +3429,19 @@ class AnalysisOrchestrator:
                     from src.core.database import db_mgr
                     from src.core.embeddings import embedding_service
 
-                    db_mgr.save_trajectory(
+                    embedding, encoder_id = await asyncio.to_thread(
+                        embedding_service.encode_labelled, state.instruction.strip().lower()
+                    )
+                    # The write can wait on another writer's lock, so it is off the loop too.
+                    await asyncio.to_thread(
+                        db_mgr.save_trajectory,
                         instruction=state.instruction,
                         columns=columns,
                         failed_code=state.failed_code,
                         error_message=state.failed_error,
                         corrected_code=state.code,
-                        embedding=embedding_service.encode(state.instruction.strip().lower()),
-                        encoder_id=embedding_service.encoder_id,
+                        embedding=embedding,
+                        encoder_id=encoder_id,
                     )
                     logger.info("Recorded a failure-recovery trajectory")
                 except Exception as exc:
@@ -3473,7 +3480,8 @@ class AnalysisOrchestrator:
             # Working memory feeds later plans. Unverified, blocked, or failed
             # turns must not poison future planning context.
             # Filtered when stored, while the data it quotes is still loaded.
-            working_memory.add_interaction(
+            await asyncio.to_thread(
+                working_memory.add_interaction,
                 instruction=state.instruction,
                 plan=self._output_for_model(session, "manager", state.plan),
                 code=self._code_for_model(session, "manager", state.code),

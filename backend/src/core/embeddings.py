@@ -727,6 +727,20 @@ class EmbeddingService:
         """Encodes a single string. Never raises."""
         return self.encode_many([text])[0]
 
+    def encode_labelled(self, text: str) -> tuple[np.ndarray, str]:
+        """A vector with the ``encoder_id`` that made it, for storing.
+
+        The encoder can change on another thread between the two reads. If it
+        keeps changing, the label matches no encoder, so the vector is never
+        compared with one it does not belong with.
+        """
+        for _ in range(3):
+            before = self.encoder_id
+            vector = self.encode(text)
+            if self.encoder_id == before:
+                return vector, before
+        return vector, "unknown"
+
     def encode_many(self, texts: list[str]) -> list[np.ndarray]:
         """Encodes a batch. Never raises, and always returns one vector per input."""
         if not texts:

@@ -281,6 +281,18 @@ def test_a_parameter_spelled_from_a_cell_stays_withheld() -> None:
     assert "zebulon" not in model_safe_execution_output(trace, [frame], error=True)
 
 
+def test_a_nan_replacement_gets_a_hint(frame: pd.DataFrame) -> None:
+    """A live run failed twice on this: all the model was told was "TypeError (line 24)"."""
+    trace = (
+        'Traceback (most recent call last):\n  File "<string>", line 24, in <module>\n'
+        "TypeError: repl must be a string or callable"
+    )
+
+    safe = model_safe_execution_output(trace, [frame], error=True)
+
+    assert "line 24 of the code" in safe and "str.replace needs a string replacement" in safe
+
+
 def test_placeholder_stream_scrubs_unknown_tokens_across_chunks() -> None:
     from src.core.execution_output import PlaceholderStream
 

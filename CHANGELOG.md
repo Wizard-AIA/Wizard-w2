@@ -109,6 +109,13 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- **The first question after a start froze the whole server** for about ten
+  seconds with a remote embedding model: installed skills were embedded one passage
+  per request on the event loop, and every turn embedded on it as well, to look
+  up earlier work and to save the new one. All of it now runs off the loop, with
+  one request per skill.
+- A failed `str.replace` with a missing replacement now tells the model how to fix
+  it when "Summaries only" hides the error text.
 - Local-only now refuses an Ollama on another machine when you pick it, and names it
   in the error instead of moving the session to an empty LM Studio.
 

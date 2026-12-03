@@ -31,9 +31,9 @@ class WorkingMemory:
         project_id: str = "",
         policy_scope: str = "",
     ):
-        embedding = None
+        embedding, encoder_id = None, ""
         try:
-            embedding = embedding_service.encode(instruction.strip().lower())
+            embedding, encoder_id = embedding_service.encode_labelled(instruction.strip().lower())
         except Exception as exc:  # embedding is an optimisation, never a hard requirement
             logger.debug("Could not embed memory entry", error=str(exc))
 
@@ -46,7 +46,7 @@ class WorkingMemory:
             meta=meta,
             session_id=session_id,
             embedding=embedding,
-            encoder_id=embedding_service.encoder_id,
+            encoder_id=encoder_id,
             project_id=project_id,
             policy_scope=policy_scope,
         )

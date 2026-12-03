@@ -195,12 +195,13 @@ def _attach_chunks(skill: Skill) -> None:
     is the one line not searched.
     """
     passages = chunk_text(f"{skill.description}\n\n{skill.body}")
-    for index, text in enumerate(passages):
-        embedding = None
-        try:
-            embedding = embedding_service.encode(text)
-        except Exception as exc:  # pragma: no cover - the encoder degrades on its own
-            logger.debug("Skill chunk embedding failed; lexical fallback will be used", error=str(exc))
+    embeddings: list = [None] * len(passages)
+    try:
+        # One request for the whole skill: one per passage cost a round trip each.
+        embeddings = list(embedding_service.encode_many(passages))
+    except Exception as exc:  # pragma: no cover - the encoder degrades on its own
+        logger.debug("Skill embedding failed; lexical fallback will be used", error=str(exc))
+    for index, (text, embedding) in enumerate(zip(passages, embeddings, strict=True)):
         skill.chunks.append(SkillChunk(skill=skill.name, index=index, text=text, embedding=embedding))
 
 

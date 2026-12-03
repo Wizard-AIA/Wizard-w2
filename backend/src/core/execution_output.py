@@ -314,6 +314,10 @@ _HINTS = tuple(
         (r"merge on .+ and .+ columns", "the merge keys have different dtypes"),
         (r"duplicate labels", "the index has duplicate labels; reset_index() first"),
         (r"Length mismatch|Length of values", "two lengths do not match"),
+        (
+            r"repl must be a string or callable",
+            "str.replace needs a string replacement, not NaN or None; use .replace({'N/A': None}) or pd.to_numeric(errors='coerce')",
+        ),
         (r"No such file or directory", "no such file; use the preloaded `df` and `tables[...]`"),
         (r"exceeded the memory limit", "out of memory; work on fewer rows or in chunks"),
         (
