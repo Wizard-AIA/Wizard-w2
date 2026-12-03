@@ -8,6 +8,48 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ## [v1.0.16] - 2026-12-03
 
+### Back up your history before upgrading
+**Upgrading does not carry over your chat history, memory or uploaded files.** They are
+stored inside the installed version's own folder. Saved connections are kept. Earlier
+releases behaved the same way; a fix is planned for 1.0.17. Copying the folders brings
+the records and files back; sessions opened in 1.0.15 are not listed again.
+
+**Homebrew** deletes the old folder during the upgrade, so back up first:
+
+```sh
+wizard stop
+OLD="$(brew --prefix wizard)/libexec"
+mkdir -p ~/wizard-backup
+cp -R "$OLD/backend/data" "$OLD/backend/.env" "$OLD/workspace" ~/wizard-backup/
+brew update && brew upgrade wizard
+wizard init
+NEW="$(brew --prefix wizard)/libexec"
+cp ~/wizard-backup/.env "$NEW/backend/.env"
+mkdir -p "$NEW/backend/data" "$NEW/workspace"
+cp -R ~/wizard-backup/data/. "$NEW/backend/data/"
+cp -R ~/wizard-backup/workspace/. "$NEW/workspace/"
+wizard start
+```
+
+The backup holds your API keys; delete it once your history is back.
+
+**Install script (macOS, Linux)** keeps the old folder, so copy after updating:
+
+```sh
+wizard update
+wizard stop
+cp -R ~/.wizard/Wizard-v1.0.15-*/backend/data/. ~/.wizard/current/backend/data/
+cp -R ~/.wizard/Wizard-v1.0.15-*/workspace/. ~/.wizard/current/workspace/
+wizard start
+```
+
+**Windows** (installer or Scoop) works the same way: run `wizard stop`, then copy
+`backend\data` and `workspace` from the 1.0.15 folder into the new one. The old folder
+is under `%LOCALAPPDATA%\Wizard` or `%USERPROFILE%\scoop\apps\wizard`. Do not run
+`scoop cleanup` before copying.
+
+**Docker Compose** keeps your data in the checkout; nothing to do.
+
 ### Upgrading
 - **Reload any open browser tab** after the update.
 - **Switching data mode no longer moves your models.** Roles the new mode forbids are
