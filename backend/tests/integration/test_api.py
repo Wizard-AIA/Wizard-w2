@@ -775,3 +775,42 @@ def test_switching_to_local_only_lands_on_a_local_provider_that_has_models(
     selected = client.get("/api/models", headers=headers).json()["selected"]
     for role in ("manager", "worker", "vision"):
         assert (selected[f"{role}_provider"], selected[role]) == ("ollama", "qwen3:4b")
+
+
+def _remote_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.config import settings
+    from src.core.llm.registry import ModelRegistry
+
+    monkeypatch.setattr(ModelRegistry, "list_models", lambda self, force=False, provider=None: [])
+    monkeypatch.setenv("DATA_MODE", "local-only")
+    monkeypatch.setattr(settings, "DATA_MODE", "local-only")
+    monkeypatch.setattr(settings, "API_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", "http://10.0.0.9:11434")
+    for name in ("MODEL_NAME", "WORKER_MODEL_NAME", "VISION_MODEL_NAME", "WORKER_PROVIDER", "VISION_PROVIDER"):
+        monkeypatch.setattr(settings, name, "")
+
+
+def test_local_only_refuses_picking_an_ollama_on_another_machine(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picker accepted a remote Ollama; only the next question refused it."""
+    _remote_ollama(monkeypatch)
+
+    chosen = client.post("/api/models", json={"manager": "qwen3:4b", "manager_provider": "ollama"})
+
+    assert chosen.status_code == 409
+    assert "remote endpoint" in chosen.json()["detail"]
+
+
+def test_local_only_keeps_a_remote_ollama_when_no_local_provider_has_models(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It moved to an empty LM Studio, so the error named a provider nobody chose."""
+    _remote_ollama(monkeypatch)
+    session_id = client.post("/api/session", json={}).json()["session_id"]
+    headers = {SESSION_HEADER: session_id}
+
+    assert client.post("/api/data-mode", json={"mode": "local-only"}, headers=headers).status_code == 200
+
+    selected = client.get("/api/models", headers=headers).json()["selected"]
+    assert selected["manager_provider"] == "ollama"

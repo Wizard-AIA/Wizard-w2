@@ -54,7 +54,7 @@ from src.core.security.sandbox import capability as sandbox_capability
 from src.core.security.sandbox.status import confinement
 from src.core.session import Session, session_manager
 from src.core.tools import runtime as runtime_backend
-from src.providers import exists as provider_exists
+from src.providers import exists as provider_exists, is_local
 from src.utils.hostinfo import host_info
 from src.utils.logging import logger
 from src.version import APP_VERSION
@@ -693,7 +693,7 @@ def _align_session_role_providers(session: Session, mode: str) -> None:
     if mode != "local-only":
         for role in ("manager", "worker", "vision"):
             assigned = session.models.provider_for(role)
-            if assigned and check_provider(mode, assigned, role):
+            if assigned and check_provider(mode, assigned, role, base_url=settings.provider_root_url(assigned)):
                 setattr(session.models, f"{role}_provider", None)
                 setattr(session.models, role, None)
         return
@@ -707,6 +707,10 @@ def _align_session_role_providers(session: Session, mode: str) -> None:
                     status_code=409,
                     detail=f"Cannot switch to local-only: no local provider is available for the {role} role.",
                 )
+            # An Ollama on another machine, and nothing installed to move to:
+            # keep the choice, so the refusal names it and not an empty server.
+            if is_local(assigned) and not model_registry.list_models(provider=local_provider):
+                continue
             setattr(session.models, f"{role}_provider", local_provider)
             setattr(session.models, role, None)
 
@@ -995,7 +999,11 @@ async def select_models(selection: ModelSelection, session: Session = Depends(ge
     # a failed question three clicks later is not.
     for role in ("manager", "worker", "vision"):
         chosen = getattr(selection, f"{role}_provider")
-        refusal = check_provider(session.data_mode, chosen, role) if chosen else None
+        refusal = (
+            check_provider(session.data_mode, chosen, role, base_url=settings.provider_root_url(chosen))
+            if chosen
+            else None
+        )
         if refusal:
             raise HTTPException(status_code=409, detail=refusal)
 

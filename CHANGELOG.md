@@ -92,6 +92,9 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Local-only now refuses an Ollama on another machine when you pick it, and names it
+  in the error instead of moving the session to an empty LM Studio.
+
 - With several tables loaded, the model is now told every table's columns, so it can join the right one. It is no longer also told to re-read some of the files with `read_csv`.
 - Switching to local-only now moves each role to a local provider that has models, and the model list shows what each role will really use instead of the previous cloud model names.
 - A Docker sandbox whose daemon never answers now stops the run instead of letting the code execute inside the API process.
