@@ -35,6 +35,7 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   Workflows & Swarm panel in the frontend artifacts drawer.
 
 ### Security
+- Updated `cross-spawn` (7.1.2), `minimatch` (11.0.10, through `typescript-eslint` 8.74.0) and `langgraph` (1.2.25) to close four Dependabot alerts. The two npm packages are build-time lint tools only.
 - **Workflow approval gates now wait for a decision.** Under the `auto-approve`
   profile a step created with `require_approval` ran without asking, as did a
   plan paused for review once the run was resumed. Approving one run also
