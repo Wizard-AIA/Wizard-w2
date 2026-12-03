@@ -92,6 +92,8 @@ file existed are reconstructed from tags, release notes, and milestone commits.
 
 ### Fixed
 
+- Revenue stored as text like `$4,378.22` could be silently counted as zero. The
+  model is now told which columns, in every loaded table, hold formatted numbers.
 - Running the test suite rewrote `backend/.env`, leaving the host sandbox and the
   schema-only default switched off. If you have run it from a checkout, check
   `EXECUTION_BACKEND`, `DATA_SCHEMA_ONLY` and `DATA_MODE` there.

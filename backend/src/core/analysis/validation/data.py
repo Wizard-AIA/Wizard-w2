@@ -39,8 +39,11 @@ class DataValidator:
             )
 
         for entry in profile.get("type_anomalies") or []:
-            findings.append(
-                Finding(self.name, "warning", f"'{entry['column']}' mixes numeric and non-numeric values.", str(entry))
+            problem = (
+                "holds formatted numbers stored as text"
+                if entry.get("formatted_ratio")
+                else "mixes numeric and non-numeric values"
             )
+            findings.append(Finding(self.name, "warning", f"'{entry['column']}' {problem}.", str(entry)))
 
         return findings

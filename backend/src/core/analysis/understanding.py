@@ -107,8 +107,20 @@ def _looks_numeric(value: str) -> bool:
         return False
 
 
+#: A number written for people: a currency symbol, thousands separators or a percent sign.
+_FORMATTED_NUMBER = (
+    r"^\s*\(?\s*-?\s*(?:[$€£¥₹]\s*-?\d[\d,]*(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?\s*%)\s*\)?\s*$"
+)
+
+
 def type_anomalies(df: pd.DataFrame) -> list[dict[str, Any]]:
-    """Object / string columns whose values are inconsistently typed -- some numeric-looking, some not."""
+    """Text columns holding numbers a plain conversion would lose.
+
+    Either some values look numeric and some do not, or some are formatted
+    numbers, which ``to_numeric(errors="coerce")`` turns into missing values
+    without a word. A formatted example is reported as its shape, with every
+    digit replaced, so no value leaves the data.
+    """
     anomalies: list[dict[str, Any]] = []
     for column in df.columns:
         if not (pd.api.types.is_object_dtype(df[column]) or pd.api.types.is_string_dtype(df[column])):
@@ -117,15 +129,28 @@ def type_anomalies(df: pd.DataFrame) -> list[dict[str, Any]]:
         if values.empty:
             continue
         ratio = float(values.map(_looks_numeric).mean())
-        if 0 < ratio < 1:
-            anomalies.append(
-                {
-                    "column": str(column),
-                    "numeric_like_ratio": round(ratio, 4),
-                    "reason": "some values look numeric and some do not",
-                }
-            )
+        formatted = values[values.str.match(_FORMATTED_NUMBER)]
+        if not (0 < ratio < 1 or len(formatted)):
+            continue
+        entry: dict[str, Any] = {
+            "column": str(column),
+            "numeric_like_ratio": round(ratio, 4),
+            "reason": "some values look numeric and some do not",
+        }
+        if len(formatted):
+            shapes = formatted.head(1_000).str.replace(r"\d", "9", regex=True)
+            entry["formatted_ratio"] = round(len(formatted) / len(values), 4)
+            entry["formatted_shape"] = str(shapes.mode().iloc[0])
+            entry["reason"] = "numbers are stored as formatted text"
+        anomalies.append(entry)
     return anomalies
+
+
+def _anomalies_by_table(df: pd.DataFrame, tables: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
+    """Type problems in every loaded table: the question is often about one that is not active."""
+    if len(tables) < 2:
+        return type_anomalies(df)
+    return [{**entry, "table": str(name)} for name, frame in tables.items() for entry in type_anomalies(frame)]
 
 
 def candidate_join_keys(tables: dict[str, pd.DataFrame]) -> list[dict[str, str]]:
@@ -269,7 +294,7 @@ def understand(
         "grain": infer_grain(df),
         "exact_duplicates": exact_duplicates(tables or {"df": df}),
         "cardinality": cardinality_profile(df, catalog),
-        "type_anomalies": type_anomalies(df),
+        "type_anomalies": _anomalies_by_table(df, tables or {}),
         "join_keys": [],
         "leakage": [],
         "temporal": None,
@@ -321,8 +346,16 @@ def render(profile: dict[str, Any]) -> str:
         )
 
     for entry in profile.get("type_anomalies") or []:
+        column = f"{entry['table']}.{entry['column']}" if entry.get("table") else entry["column"]
+        if entry.get("formatted_ratio"):
+            lines.append(
+                f"- `{column}` is text, and {entry['formatted_ratio']:.0%} of it is formatted numbers "
+                f"like `{entry['formatted_shape']}`. `pd.to_numeric(errors='coerce')` alone makes those missing: "
+                "remove currency symbols, thousands separators and `%` before converting."
+            )
+            continue
         lines.append(
-            f"- `{entry['column']}` mixes numeric-looking and non-numeric values "
+            f"- `{column}` mixes numeric-looking and non-numeric values "
             f"({entry['numeric_like_ratio']:.0%} numeric-like)."
         )
 

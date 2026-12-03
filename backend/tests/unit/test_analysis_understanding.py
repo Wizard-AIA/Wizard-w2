@@ -371,3 +371,35 @@ def test_exact_duplicates_are_counted_for_a_single_table_and_skip_unhashable_cel
             raise TypeError("unhashable type: 'list'")
 
     assert exact_duplicates({"nested": Uncomparable()}) == []
+
+
+def test_formatted_numbers_are_reported_by_shape_in_every_table() -> None:
+    """The revenue table was not the active one, and a tenth of it was silently zeroed."""
+    from src.core.analysis.understanding import render, understand
+
+    orders = pd.DataFrame({"gross_amount": ["12.50", "$4,378.22", "$1,200.00", "-"], "note": ["a", "b", "c", "d"]})
+    campaigns = pd.DataFrame({"name": ["x", "y"]})
+
+    profile = understand(campaigns, tables={"orders": orders, "campaigns": campaigns})
+    text = render(profile)
+
+    assert "`orders.gross_amount` is text, and 50% of it is formatted numbers like `$9,999.99`" in text
+    assert "4,378" not in str(profile["type_anomalies"])
+    assert "note" not in text
+
+
+def test_a_wholly_formatted_column_is_reported_and_plain_text_is_not() -> None:
+    from src.core.analysis.understanding import type_anomalies
+
+    frame = pd.DataFrame(
+        {
+            "price": ["$1,000", "$2,500"],
+            "share": ["45%", "7.5 %"],
+            "owed": ["(1,250.00)", "- $3"],
+            "sku": ["AB-100", "AB-200"],
+            "phone": ["98 765 43210", "91 234 56789"],
+            "place": ["Pune, India", "Agra, India"],
+        }
+    )
+
+    assert [entry["column"] for entry in type_anomalies(frame)] == ["price", "share", "owed"]
