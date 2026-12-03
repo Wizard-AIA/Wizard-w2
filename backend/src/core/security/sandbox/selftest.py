@@ -152,12 +152,13 @@ class SelfTestResult:
 
 def _outside_marker() -> Path:
     # Somewhere outside every writable root but plainly writable without a
-    # sandbox: the user's home is the directory the whole exercise is about.
-    return Path.home() / ".wizard-sandbox-selftest"
+    # sandbox. A unique name avoids clobbering a user's file or racing another
+    # self-test running in the same account.
+    return Path.home() / f".wizard-sandbox-selftest-{uuid.uuid4().hex}"
 
 
-def _render_probe(policy: SandboxPolicy, workspace: Path, loopback_port: int) -> str:
-    outside = _outside_marker()
+def _render_probe(policy: SandboxPolicy, workspace: Path, loopback_port: int, outside: Path | None = None) -> str:
+    outside = outside or _outside_marker()
     return PROBE_SCRIPT % {
         "workspace": str(workspace),
         "outside": str(outside),
@@ -188,6 +189,7 @@ def run(timeout: float = 60.0) -> SelfTestResult:
     # that and report containment that no real session actually gets.
     from src.config import settings
 
+    outside_marker = _outside_marker()
     directory = settings.WORKSPACE_DIR / f"wizard-selftest-{uuid.uuid4().hex[:12]}"
     directory.mkdir(parents=True)
     # Listening for the whole run, so the probe has something real to reach.
@@ -201,7 +203,9 @@ def run(timeout: float = 60.0) -> SelfTestResult:
 
         try:
             policy = policy_for(workspace)
-            probe_path.write_text(_render_probe(policy, workspace, listener.getsockname()[1]), encoding="utf-8")
+            probe_path.write_text(
+                _render_probe(policy, workspace, listener.getsockname()[1], outside_marker), encoding="utf-8"
+            )
 
             if policy.enabled:
                 entry = workspace / "bootstrap.py"
@@ -274,7 +278,7 @@ def run(timeout: float = 60.0) -> SelfTestResult:
     finally:
         listener.close()
         # An escaped write must not be left in the user's home.
-        _outside_marker().unlink(missing_ok=True)
+        outside_marker.unlink(missing_ok=True)
         shutil.rmtree(directory, ignore_errors=True)
 
     checks = payload.get("checks") or {}
@@ -316,8 +320,16 @@ def _judge(checks: dict, capability, policy: SandboxPolicy | None = None) -> tup
             "linux",
             "darwin",
         )
-        if checks.get("outbound_network", {}).get("outcome") == "allowed":
-            (failures if required else gaps).append("an outbound connection was not blocked")
+        outbound = checks.get("outbound_network", {}).get("outcome")
+        require_network_evidence = bool(
+            policy and policy.required and "network" in policy.required_features(capability.platform)
+        )
+        if outbound != "blocked" and (outbound == "allowed" or require_network_evidence):
+            (failures if required or require_network_evidence else gaps).append(
+                "an outbound connection was not shown to be blocked"
+                if outbound != "allowed"
+                else "an outbound connection was not blocked"
+            )
         # Where the block is promised, only proof of it passes: no result and
         # an inconclusive one are not that.
         loopback = checks.get("loopback_network", {}).get("outcome")

@@ -28,6 +28,24 @@ def _spellings(root: str) -> tuple[str, ...]:
     return (root,) if resolved == root or not os.path.exists(root) else (root, resolved)
 
 
+def _ancestors(paths: list[str]) -> list[str]:
+    """Every directory above the granted paths.
+
+    Resolving a path stats each component on the way down, so an interpreter
+    denied that cannot start. Naming the components keeps the metadata of
+    everything else on the machine unreadable.
+    """
+    found: set[str] = set()
+    for path in paths:
+        parent = os.path.dirname(path)
+        while parent and parent != os.path.dirname(parent):
+            found.add(parent)
+            parent = os.path.dirname(parent)
+    # /etc and /var are symlinks into /private; following one stats it, and the
+    # timezone is read through both.
+    return sorted(found | {"/etc", "/var", "/private"})
+
+
 def sbpl_profile(policy: SandboxPolicy) -> str:
     """A ``sandbox-exec`` profile denying everything the policy does not grant.
 
@@ -49,7 +67,6 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
         # for keychain items, and every other service on the machine.
         '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
         "(allow signal (target self))",
-        "(allow file-read-metadata)",
         "(allow ipc-posix-shm)",
         # The root directory entry itself, not what is under it: dyld opens "/"
         # while loading, and without this every interpreter aborts with SIGABRT
@@ -57,6 +74,7 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
         '(allow file-read* (literal "/"))',
     ]
 
+    granted: list[str] = []
     for operations, roots in (
         ("file-read*", policy.readable),
         ("file-read* file-write*", policy.writable),
@@ -65,6 +83,10 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
             for path in _spellings(root):
                 matcher = "literal" if os.path.isfile(path) else "subpath"
                 lines.append(f"(allow {operations} ({matcher} {_sbpl_string(path)}))")
+                granted.append(path)
+
+    metadata = " ".join(f"(literal {_sbpl_string(path)})" for path in _ancestors(granted))
+    lines.append(f"(allow file-read-metadata {metadata})")
 
     # Special devices and system configuration needed by Python's
     # dyld/ctypes/locale runtime. macOS symlinks (/var -> /private/var,
@@ -79,7 +101,7 @@ def sbpl_profile(policy: SandboxPolicy) -> str:
     lines.append('(allow file-write-data (literal "/dev/null") (literal "/dev/zero"))')
     lines.append(
         '(allow file-read* (subpath "/private/var/db/dyld") (subpath "/private/var/db/timezone") '
-        '(subpath "/private/etc") (subpath "/etc"))'
+        '(literal "/private/etc/localtime") (literal "/etc/localtime"))'
     )
 
     if policy.network == "deny":

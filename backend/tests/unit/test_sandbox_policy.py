@@ -166,11 +166,17 @@ def test_sbpl_profile_escapes_a_quote_in_a_path() -> None:
 # --------------------------------------------------------------------------- #
 # Capability reporting
 # --------------------------------------------------------------------------- #
-def test_every_feature_carries_a_reason() -> None:
+def test_every_feature_carries_a_reason(monkeypatch) -> None:
     """ "Not enforced" with no reason is the failure this milestone exists to
     avoid — the user cannot act on a blank.
     """
-    detected = capability.detect()
+    monkeypatch.setattr(capability, "_probe_sandbox_exec", lambda: (True, "stubbed sandbox probe"))
+    monkeypatch.setattr(capability, "_probe_rlimit_as", lambda: (True, "stubbed RLIMIT_AS probe"))
+    capability.detect.cache_clear()
+    try:
+        detected = capability.detect()
+    finally:
+        capability.detect.cache_clear()
 
     assert {feature.key for feature in detected.features} == set(capability.FEATURES)
     assert all(feature.detail for feature in detected.features)
@@ -524,11 +530,29 @@ def test_run_binds_the_probe_into_its_job_object(monkeypatch, tmp_path: Path) ->
     from src.core.security.sandbox.spawn import SpawnPlan
 
     monkeypatch.setattr("src.config.settings.WORKSPACE_DIR", tmp_path)
+    outside_marker = tmp_path / ".wizard-sandbox-selftest-marker"
+    monkeypatch.setattr(selftest_module, "_outside_marker", lambda: outside_marker)
+
+    class _FakeSocket:
+        def bind(self, address):
+            self.address = address
+
+        def listen(self, backlog):
+            self.backlog = backlog
+
+        def getsockname(self):
+            return ("127.0.0.1", 5000)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(selftest_module.socket, "socket", lambda *args, **kwargs: _FakeSocket())
 
     class _FakeProcess:
         returncode = 0
 
         def communicate(self, timeout=None):
+            outside_marker.write_text("escaped", encoding="utf-8")
             return b"WIZARD_SELFTEST {}\n", b""
 
     adopted = []
@@ -545,6 +569,7 @@ def test_run_binds_the_probe_into_its_job_object(monkeypatch, tmp_path: Path) ->
 
     assert len(adopted) == 1
     assert isinstance(adopted[0], _FakeProcess)
+    assert not outside_marker.exists()
 
 
 def test_the_child_module_imports_nothing_from_src() -> None:

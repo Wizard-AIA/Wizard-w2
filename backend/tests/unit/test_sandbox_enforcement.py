@@ -70,10 +70,23 @@ def test_the_profile_does_not_open_every_system_service() -> None:
 
 def test_the_profile_grants_no_shared_temp_directory() -> None:
     """Other sessions and programs leave data there; TMPDIR is redirected."""
-    profile = _profile()
+    # Stating a symlink on the way to the timezone file reads no data.
+    profile = "\n".join(line for line in _profile().splitlines() if "file-read-metadata" not in line)
 
     for shared in ('"/tmp"', '"/private/tmp"', '"/var/tmp"', '"/private/var"', '"/var"'):
         assert shared not in profile, shared
+
+
+def test_the_profile_scopes_system_configuration_and_metadata_reads() -> None:
+    profile = _profile()
+
+    assert "(allow file-read-metadata)" not in profile
+    assert '(subpath "/private/etc")' not in profile
+    assert '(subpath "/etc")' not in profile
+    assert '(literal "/private/etc/localtime")' in profile
+    assert '(literal "/etc/localtime")' in profile
+    assert '(subpath "/private/var/db/dyld")' in profile
+    assert '(subpath "/private/var/db/timezone")' in profile
 
 
 def test_the_daemon_may_accept_on_loopback_and_connect_nowhere() -> None:
@@ -139,6 +152,40 @@ def test_an_environment_that_would_expose_private_files_is_not_granted(prefix: s
     monkeypatch.setattr(sys, "prefix", str(root))
 
     assert str(root.resolve()) not in policy_module._interpreter_roots()
+
+
+@pytest.mark.parametrize("attribute", ["prefix", "base_prefix", "executable_dir"])
+@pytest.mark.parametrize("target", ["home_parent", "application_parent"])
+def test_interpreter_roots_do_not_contain_home_or_checkout(attribute: str, target: str, monkeypatch) -> None:
+    root = Path.home().parent if target == "home_parent" else BACKEND.parent
+    if attribute == "prefix":
+        monkeypatch.setattr(sys, "prefix", str(root))
+    elif attribute == "base_prefix":
+        monkeypatch.setattr(sys, "base_prefix", str(root))
+    else:
+        monkeypatch.setattr(sys, "executable", str(root / "bin" / "python"))
+
+    assert str(root.resolve()) not in policy_module._interpreter_roots()
+
+
+def test_metadata_is_readable_only_above_the_granted_roots() -> None:
+    """Resolving a granted path stats every directory above it, and nothing else."""
+    policy = SandboxPolicy(writable=("/Users/a/app/workspace/s1",), readable=("/Users/a/app/.venv",))
+    line = next(line for line in sbpl_profile(policy).splitlines() if "file-read-metadata" in line)
+
+    for parent in ("/Users", "/Users/a", "/Users/a/app", "/Users/a/app/workspace", "/etc", "/var"):
+        assert f'(literal "{parent}")' in line
+    assert "subpath" not in line
+    assert '(literal "/Users/a/.ssh")' not in line
+
+
+def test_macos_does_not_grant_etc(monkeypatch) -> None:
+    monkeypatch.setattr(policy_module.sys, "platform", "darwin")
+    monkeypatch.setattr(policy_module.Path, "exists", lambda _: True)
+
+    roots = policy_module._interpreter_roots()
+
+    assert not [root for root in roots if root in ("/etc", "/private/etc")]
 
 
 def test_macos_does_not_grant_all_of_library(monkeypatch) -> None:
@@ -314,3 +361,37 @@ def test_network_containment_needs_proof(loopback: str | None) -> None:
 
     assert ok is False
     assert "on this machine" in detail
+
+
+@pytest.mark.parametrize("outbound", ["inconclusive", None])
+def test_require_needs_positive_outbound_block_evidence(outbound: str | None) -> None:
+    checks = _checks()
+    if outbound is None:
+        del checks["outbound_network"]
+    else:
+        checks["outbound_network"]["outcome"] = outbound
+
+    ok, detail = _judge(checks, _capability(), SandboxPolicy(writable=(), readable=(), mode="require"))
+
+    assert ok is False
+    assert "outbound connection" in detail
+
+
+def test_require_does_not_accept_a_missing_filesystem_probe() -> None:
+    ok, detail = _judge({}, _capability(), SandboxPolicy(writable=(), readable=(), mode="require"))
+
+    assert ok is False
+    assert "workspace is not writable" in detail
+    assert "outside the workspace" in detail
+
+
+def test_outside_probe_uses_a_unique_marker_and_renders_that_exact_path(tmp_path: Path) -> None:
+    from src.core.security.sandbox.selftest import _outside_marker, _render_probe
+
+    first = _outside_marker()
+    second = _outside_marker()
+    policy = SandboxPolicy(writable=(), readable=())
+
+    assert first.parent == Path.home()
+    assert first != second
+    assert str(first) in _render_probe(policy, tmp_path, 5000, first)

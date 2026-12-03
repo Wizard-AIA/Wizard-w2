@@ -158,9 +158,10 @@ def _interpreter_roots() -> tuple[str, ...]:
         roots.extend(["/usr", "/lib", "/lib64", "/etc", "/proc/self", "/dev/urandom", "/dev/null"])
     elif sys.platform == "darwin":
         # Not all of /Library: it holds keychains, preferences and other
-        # applications' data.
+        # applications' data. Nor /etc: the profile grants the one file in it
+        # (localtime) that the runtime opens.
         roots.extend(["/usr", "/System", "/Library/Fonts", "/Library/Frameworks"])
-        roots.extend(["/private/var/db/dyld", "/opt", "/etc", "/dev/null"])
+        roots.extend(["/private/var/db/dyld", "/opt", "/dev/null"])
 
     resolved = []
     for root in roots:

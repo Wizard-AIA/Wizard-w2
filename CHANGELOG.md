@@ -35,6 +35,11 @@ file existed are reconstructed from tags, release notes, and milestone commits.
   Workflows & Swarm panel in the frontend artifacts drawer.
 
 ### Security
+
+- The macOS sandbox no longer lets generated code read file metadata anywhere on
+  the machine, or anything in `/etc` beyond the timezone file. In `require` mode
+  the self-test now needs proof that an outbound connection was blocked, and its
+  outside-write marker has a unique name so it cannot clobber a file in your home.
 - Approving a web search in one workflow run also authorized the same query in later runs of that session. The approval now applies to that turn only.
 - A workflow SQL step returned preview rows to the model under `schema_only` when no provider was assigned to the manager role and the default provider was a cloud one.
 - **Schema-only now covers execution output.** Cloud-bound prompts under `schema_only` carried printed rows, identifiers and error messages quoting values. They now carry computed summaries and error types: rows, column dumps and identifier, contact, name and free-text values are withheld. Cloud reviewers, previously skipped under this policy, now run on the filtered output. This is best effort, not anonymisation (see `docs/security.md`).
