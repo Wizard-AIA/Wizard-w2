@@ -32,7 +32,7 @@ sqlalchemy>=2.1.9
 pymongo>=4.20.2
 
 # S3, MinIO, Cloudflare R2 and other S3-compatible object storage.
-boto3>=1.44.15
+boto3>=1.44.17
 
 # ---------------------------------------------------------------------------
 # Local embeddings
