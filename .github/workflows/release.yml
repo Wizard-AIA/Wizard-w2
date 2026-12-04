@@ -353,7 +353,7 @@ jobs:
       # to a consumer downloading a zip, not a changelog. Write the real paragraph by hand
       # with `gh release edit <tag> --notes-file ...` right after this job creates the release.
       - name: Create draft GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3.0.5
         with:
           generate_release_notes: false
           # A release can be downloaded by authenticated verification jobs
