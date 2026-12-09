@@ -49,6 +49,19 @@ def test_hosted_settings_apply_conservative_boundaries() -> None:
     assert cfg.SESSION_TTL_SECONDS == 1800
     assert cfg.SESSION_MAX_ACTIVE == 16
 
+    paas_cfg = Settings(
+        WIZARD_NO_ENV_FILE="1",
+        HOSTED_MODE=True,
+        EXECUTION_BACKEND="host",
+        HOST_SANDBOX="best-effort",
+    )
+    assert paas_cfg.EXECUTION_BACKEND == "host"
+    assert paas_cfg.HOST_SANDBOX == "best-effort"
+    assert paas_cfg.HOST_SANDBOX_NETWORK == "deny"
+
+    unsafe_cfg = Settings(WIZARD_NO_ENV_FILE="1", HOSTED_MODE=True, EXECUTION_BACKEND="inprocess")
+    assert unsafe_cfg.EXECUTION_BACKEND == "docker"
+
 
 def test_hosted_capability_token_blocks_forged_and_cross_session_access(hosted_env) -> None:
     with TestClient(app) as client:

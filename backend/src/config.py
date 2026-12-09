@@ -904,8 +904,10 @@ class Settings(BaseSettings):
         self.DATA_MODE = "cloud-only"
         if "DATA_SCHEMA_ONLY" not in seen:
             self.DATA_SCHEMA_ONLY = True
-        self.EXECUTION_BACKEND = "docker"
-        self.HOST_SANDBOX = "require"
+        if "EXECUTION_BACKEND" not in seen or self.EXECUTION_BACKEND not in ("docker", "host"):
+            self.EXECUTION_BACKEND = "docker"
+        if "HOST_SANDBOX" not in seen or self.HOST_SANDBOX not in ("require", "best-effort"):
+            self.HOST_SANDBOX = "require"
         self.HOST_SANDBOX_NETWORK = "deny"
         self.SANDBOX_NETWORK_DISABLED = True
         if "SANDBOX_MEM_LIMIT" not in seen:
