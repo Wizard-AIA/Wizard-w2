@@ -13,11 +13,14 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 import {
+  BYOK_REQUIRED_EVENT,
   clearStoredSessionId,
   getStoredApiKey,
   getStoredSessionId,
+  getStoredSessionToken,
   onSessionIdChange,
   storeSessionId,
+  storeSessionToken,
   websocketUrl,
 } from "./api"
 import { websocketProtocols } from "./websocket-auth"
@@ -193,7 +196,10 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
             // The stored id is where uploads went, so a socket does not overwrite a newer one: it
             // moves to it. Only a session nothing newer contradicts is adopted.
             const action = socketSessionRef.current.announced(effect.id, getStoredSessionId(), turnBusy())
-            if (action === "adopt") storeSessionId(effect.id)
+            if (action === "adopt") {
+              storeSessionId(effect.id)
+              if (effect.token) storeSessionToken(effect.token)
+            }
             applySocketAction(action)
             if (getStoredSessionId() === effect.id) sessionRef.current?.(effect.id)
             break
@@ -211,6 +217,9 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
             notifyBusy(effect.draft)
             break
         }
+      }
+      if (event.type === "error" && event.code === "byok_required" && typeof window !== "undefined") {
+        window.dispatchEvent(new Event(BYOK_REQUIRED_EVENT))
       }
     },
     [applySocketAction, commitMessages, notifyBusy, setPhaseNow, setRunning, settleSocket, turnBusy],
@@ -231,7 +240,7 @@ export function useChatStream({ onArtifact, onSessionId }: UseChatStreamOptions 
     // The id this socket sends, which is what the protocol compares the server's answer against.
     const urlSessionId = getStoredSessionId()
     try {
-      socket = new WebSocket(websocketUrl(), websocketProtocols(getStoredApiKey()))
+      socket = new WebSocket(websocketUrl(), websocketProtocols(getStoredApiKey(), getStoredSessionToken()))
     } catch {
       // Construction only throws on a malformed URL. Report it asynchronously so
       // `connect` contains no synchronous setState at all.

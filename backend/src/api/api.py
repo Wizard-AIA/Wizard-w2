@@ -274,7 +274,7 @@ app.add_middleware(
     allow_credentials=settings.cors_allow_credentials,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
     allow_headers=["*"],
-    expose_headers=["X-Session-Id", "X-Arrow-Total-Rows", "X-Arrow-Offset"],
+    expose_headers=["X-Session-Id", "X-Session-Token", "X-Arrow-Total-Rows", "X-Arrow-Offset"],
 )
 
 

@@ -8,6 +8,7 @@ import { ArtifactsPanel } from "@/components/chat/artifacts-panel"
 import { Composer } from "@/components/chat/composer"
 import { Message } from "@/components/chat/message"
 import { ModelPicker } from "@/components/chat/model-picker"
+import { HostedCloudBar } from "@/components/hosted-cloud-bar"
 import { sandboxStatus } from "@/lib/sandbox-status"
 import type { AnalysisMode, Artifact } from "@/lib/types"
 import { useSound } from "@/lib/use-sound"
@@ -64,6 +65,7 @@ export function ChatShell() {
     chartImage,
     uploadDataset,
     activateDataset,
+    refreshSession,
     newChat,
     chat,
   } = useWorkspace()
@@ -95,6 +97,14 @@ export function ChatShell() {
       node.scrollTop = node.scrollHeight
     }
   }, [messages])
+
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && !isRunning && config?.hosted_mode) {
+      void refreshSession()
+    }
+    wasRunning.current = isRunning
+  }, [config?.hosted_mode, isRunning, refreshSession])
 
   const handleScroll = useCallback(() => {
     const node = scrollRef.current
@@ -167,6 +177,8 @@ export function ChatShell() {
               <span className="hidden sm:inline">{sandboxStatus(config).label}</span>
             </span>
           )}
+
+          <HostedCloudBar />
 
           <ModelPicker />
 

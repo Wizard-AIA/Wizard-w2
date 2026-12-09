@@ -35,7 +35,7 @@ export interface TurnContext {
 }
 
 export type FrameEffect =
-  | { kind: "session"; id: string }
+  | { kind: "session"; id: string; token?: string }
   | { kind: "usage"; event: ServerEvent }
   | { kind: "artifact"; artifact: Artifact }
   | { kind: "clear_session" }
@@ -59,7 +59,8 @@ export function applyFrame(ctx: TurnContext, event: ServerEvent): FrameResult {
   // Frames about the connection, not about a turn: handled whether or not one runs.
   if (event.type === "session") {
     const id = String(event.session_id ?? "")
-    return { ctx, effects: id ? [{ kind: "session", id }] : [] }
+    const token = typeof event.session_token === "string" && event.session_token ? event.session_token : undefined
+    return { ctx, effects: id ? [{ kind: "session", id, ...(token ? { token } : {}) }] : [] }
   }
   if (event.type === "usage") return { ctx, effects: [{ kind: "usage", event }] }
   if ((event.type as string) === "pong") return { ctx, effects }

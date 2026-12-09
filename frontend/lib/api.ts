@@ -52,10 +52,13 @@ export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000"
 
 const SESSION_STORAGE_KEY = "wizard.session-id"
+const SESSION_TOKEN_STORAGE_KEY = "wizard.session-token"
 const API_KEY_STORAGE_KEY = "wizard.api-key"
 
 /** Fired after the model picks or the data mode change, so other panels re-read them. */
 export const SETTINGS_CHANGED = "wizard:settings-changed"
+/** Fired when a hosted Cloud Mode turn requires a visitor BYOK API key. */
+export const BYOK_REQUIRED_EVENT = "wizard:byok-required"
 
 async function announcingChange<T>(change: Promise<T>): Promise<T> {
   const result = await change
@@ -80,6 +83,17 @@ export function storeApiKey(key: string): void {
 export function getStoredSessionId(): string | null {
   if (typeof window === "undefined") return null
   return window.localStorage.getItem(SESSION_STORAGE_KEY)
+}
+
+export function getStoredSessionToken(): string | null {
+  if (typeof window === "undefined") return null
+  return window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY)
+}
+
+export function storeSessionToken(token: string): void {
+  if (typeof window === "undefined") return
+  if (token) window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token)
+  else window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY)
 }
 
 type SessionIdListener = (id: string | null) => void
@@ -126,6 +140,7 @@ export function clearStoredSessionId(): void {
   if (typeof window === "undefined") return
   const previous = window.localStorage.getItem(SESSION_STORAGE_KEY)
   window.localStorage.removeItem(SESSION_STORAGE_KEY)
+  window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY)
   notifySessionIdChange(previous, null)
 }
 
@@ -184,6 +199,8 @@ const recoverSession = createSessionRecovery(
       const error = await extractError(response)
       throw new ApiError(error.message, response.status, error.code)
     }
+    const token = response.headers.get("X-Session-Token")
+    if (token) storeSessionToken(token)
     return ((await response.json()) as SessionInfo).session_id
   },
 )
@@ -192,6 +209,8 @@ export async function requestRaw(path: string, init: RequestInit = {}, replayed 
   const headers = new Headers(init.headers)
   const sessionId = getStoredSessionId()
   if (sessionId) headers.set("X-Session-Id", sessionId)
+  const sessionToken = getStoredSessionToken()
+  if (sessionToken) headers.set("X-Session-Token", sessionToken)
   const apiKey = getStoredApiKey()
   if (apiKey) headers.set("X-API-Key", apiKey)
   if (init.body && !(init.body instanceof FormData)) {
@@ -203,6 +222,8 @@ export async function requestRaw(path: string, init: RequestInit = {}, replayed 
   // The server may mint a session on any request; adopt whatever it returns.
   const returned = response.headers.get("X-Session-Id")
   if (returned) storeSessionId(returned)
+  const returnedToken = response.headers.get("X-Session-Token")
+  if (returnedToken) storeSessionToken(returnedToken)
 
   if (!response.ok) {
     const error = await extractError(response)
@@ -246,6 +267,24 @@ export const api = {
   deleteSession: () => request<{ message: string }>("/api/session", { method: "DELETE" }),
 
   resetNamespace: () => request<SessionInfo>("/api/session/reset", { method: "POST" }),
+
+  setHostedLlmKey: (provider: string, apiKey: string) =>
+    announcingChange(
+      request<SessionInfo>("/api/session/llm-keys", {
+        method: "PUT",
+        body: JSON.stringify({ provider, api_key: apiKey }),
+      }),
+    ),
+
+  deleteHostedLlmKey: (provider: string) =>
+    announcingChange(
+      request<SessionInfo>(`/api/session/llm-keys/${encodeURIComponent(provider)}`, {
+        method: "DELETE",
+      }),
+    ),
+
+  preloadDemo: () =>
+    announcingChange(request<SessionInfo>("/api/session/preload-demo", { method: "POST" })),
 
   models: (refresh = false, provider?: string) => {
     const query = new URLSearchParams()
@@ -715,8 +754,10 @@ export function workspaceFileUrl(path: string, bustCache = false): string {
     .join("/")
   const suffix = bustCache ? `?t=${Date.now()}` : ""
   const session = getStoredSessionId()
+  const token = getStoredSessionToken()
   const sessionParam = session ? `${bustCache ? "&" : "?"}session=${encodeURIComponent(session)}` : ""
-  return `${API_BASE_URL}/api/workspace/file/${encodedPath}${suffix}${sessionParam}`
+  const tokenParam = token ? `${session || bustCache ? "&" : "?"}token=${encodeURIComponent(token)}` : ""
+  return `${API_BASE_URL}/api/workspace/file/${encodedPath}${suffix}${sessionParam}${tokenParam}`
 }
 
 /**
@@ -728,8 +769,10 @@ export function workspaceFileUrl(path: string, bustCache = false): string {
  */
 export function exportUrl(messageId: number, format: "script" | "notebook"): string {
   const session = getStoredSessionId()
+  const token = getStoredSessionToken()
   const sessionParam = session ? `&session=${encodeURIComponent(session)}` : ""
-  return `${API_BASE_URL}/api/export/${messageId}?format=${format}${sessionParam}`
+  const tokenParam = token ? `&token=${encodeURIComponent(token)}` : ""
+  return `${API_BASE_URL}/api/export/${messageId}?format=${format}${sessionParam}${tokenParam}`
 }
 
 export function websocketUrl(): string {

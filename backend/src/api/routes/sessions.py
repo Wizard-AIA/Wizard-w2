@@ -4,8 +4,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from src.api.deps import SESSION_HEADER, get_session, require_api_key
+from src.api.deps import (
+    SESSION_HEADER,
+    SESSION_TOKEN_HEADER,
+    get_session,
+    require_api_key,
+    require_unhosted,
+)
 from src.api.schemas import (
+    HostedLLMKeyRequest,
     ReportResponse,
     SessionExportResponse,
     SessionListItem,
@@ -13,16 +20,19 @@ from src.api.schemas import (
     SessionResponse,
     WorkflowRunResponse,
 )
+from src.config import settings
 from src.core.analysis.reports import ReportMode
 from src.core.database import db_mgr
+from src.core.llm import model_registry
 from src.core.reporting import reporting_engine
 from src.core.session import Session, session_manager
+from src.providers import exists as provider_exists, is_cloud
 
 
 router = APIRouter(prefix="/api", tags=["session"], dependencies=[Depends(require_api_key)])
 
 
-@router.get("/sessions", response_model=SessionListResponse, dependencies=[Depends(require_api_key)])
+@router.get("/sessions", response_model=SessionListResponse, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def list_sessions(limit: int = 50) -> SessionListResponse:
     """Lists durable registered sessions ordered by most recent activity."""
     rows = session_manager.list_sessions(limit=max(1, min(int(limit), 200)))
@@ -30,7 +40,9 @@ async def list_sessions(limit: int = 50) -> SessionListResponse:
 
 
 @router.get(
-    "/sessions/{session_id}/export", response_model=SessionExportResponse, dependencies=[Depends(require_api_key)]
+    "/sessions/{session_id}/export",
+    response_model=SessionExportResponse,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
 )
 async def export_session_bundle(session_id: str) -> SessionExportResponse:
     """Exports a durable session snapshot, chat history, and workflow runs as JSON."""
@@ -64,7 +76,11 @@ async def export_session_bundle(session_id: str) -> SessionExportResponse:
     )
 
 
-@router.post("/sessions/{session_id}/resume", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
+@router.post(
+    "/sessions/{session_id}/resume",
+    response_model=SessionResponse,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def resume_session(session_id: str, response: Response) -> SessionResponse:
     """Rehydrates a durable or runtime-evicted session without minting a new id."""
     session = session_manager.resume(session_id)
@@ -80,6 +96,55 @@ async def resume_session(session_id: str, response: Response) -> SessionResponse
 @router.post("/session", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
 async def create_session(response: Response) -> SessionResponse:
     session = session_manager.create()
+    response.headers[SESSION_HEADER] = session.id
+    if settings.HOSTED_MODE:
+        response.headers[SESSION_TOKEN_HEADER] = session.capability_token
+    return SessionResponse(**session.describe())
+
+
+@router.put("/session/llm-keys", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
+async def set_session_llm_key(
+    request: HostedLLMKeyRequest,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> SessionResponse:
+    """Stores a visitor's BYOK API key strictly in memory for their session."""
+    provider = request.provider.strip().lower()
+    if not provider_exists(provider) or not is_cloud(provider):
+        raise HTTPException(status_code=400, detail=f"Provider {request.provider!r} does not accept BYOK keys.")
+    cleaned = request.api_key.strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="API key cannot be empty.")
+    session.byok_keys[provider] = cleaned
+    if not session.models.manager_provider:
+        session.models.manager_provider = provider
+    if not session.models.worker_provider:
+        session.models.worker_provider = provider
+    model_registry.invalidate(provider)
+    response.headers[SESSION_HEADER] = session.id
+    return SessionResponse(**session.describe())
+
+
+@router.delete("/session/llm-keys/{provider}", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
+async def delete_session_llm_key(
+    provider: str,
+    response: Response,
+    session: Session = Depends(get_session),
+) -> SessionResponse:
+    """Removes a visitor's in-memory BYOK key for ``provider``."""
+    session.byok_keys.pop(provider.strip().lower(), None)
+    model_registry.invalidate(provider.strip().lower())
+    response.headers[SESSION_HEADER] = session.id
+    return SessionResponse(**session.describe())
+
+
+@router.post("/session/preload-demo", response_model=SessionResponse, dependencies=[Depends(require_api_key)])
+async def preload_demo_dataset(
+    response: Response,
+    session: Session = Depends(get_session),
+) -> SessionResponse:
+    """Re-loads the built-in multi-table sample dataset and glossary."""
+    session.preload_demo()
     response.headers[SESSION_HEADER] = session.id
     return SessionResponse(**session.describe())
 

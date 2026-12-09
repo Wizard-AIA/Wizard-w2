@@ -43,6 +43,7 @@ from src.core.ingest.loader import (
     json_safe_records,
     make_temp_path,
 )
+from src.core.llm.request_keys import session_key_scope
 from src.core.session import Session
 from src.core.tools.schema_registry import SchemaRegistry
 from src.providers import is_remote_destination, label_for
@@ -95,9 +96,11 @@ async def upload_dataset(
         catalog: dict = {}
         if clean:
             try:
-                df, catalog, cleaning_summary = await asyncio.to_thread(
-                    science_agent.clean_dataset, df, session, filename
-                )
+                def _clean_with_scope():
+                    with session_key_scope(session, allow_demo_fallback=False):
+                        return science_agent.clean_dataset(df, session, filename)
+
+                df, catalog, cleaning_summary = await asyncio.to_thread(_clean_with_scope)
                 # Every "did not happen" outcome starts this way. A warning is
                 # what the user is shown; the summary field is not.
                 if cleaning_summary.startswith("Automatic cleaning"):

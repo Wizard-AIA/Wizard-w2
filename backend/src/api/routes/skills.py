@@ -29,7 +29,7 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from src.api.deps import get_session, require_api_key
+from src.api.deps import get_session, require_api_key, require_unhosted
 from src.api.schemas import (
     GitHubTokenRequest,
     SkillCandidateListResponse,
@@ -121,7 +121,7 @@ async def list_skills(session: Session = Depends(get_session)) -> SkillListRespo
 # ------------------------------------------------------------------ #
 # Installing from GitHub
 # ------------------------------------------------------------------ #
-@router.post("/install/preview", response_model=SkillInstallPreviewResponse, dependencies=[Depends(require_api_key)])
+@router.post("/install/preview", response_model=SkillInstallPreviewResponse, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def preview_install(
     request: SkillInstallRequest, session: Session = Depends(get_session)
 ) -> SkillInstallPreviewResponse:
@@ -167,7 +167,7 @@ async def list_pending() -> SkillPendingListResponse:
     )
 
 
-@router.post("/pending/{pending_id}/approve", response_model=SkillDetail, dependencies=[Depends(require_api_key)])
+@router.post("/pending/{pending_id}/approve", response_model=SkillDetail, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def approve_pending(pending_id: str) -> SkillDetail:
     """Installs a reviewed skill into the user-global layer."""
     try:
@@ -177,14 +177,14 @@ async def approve_pending(pending_id: str) -> SkillDetail:
     return SkillDetail(**skill.to_dict())
 
 
-@router.delete("/pending/{pending_id}", dependencies=[Depends(require_api_key)])
+@router.delete("/pending/{pending_id}", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def discard_pending(pending_id: str) -> dict:
     if not await asyncio.to_thread(install.discard, pending_id):
         raise HTTPException(status_code=404, detail=f"Nothing staged under id {pending_id!r}.")
     return {"message": "Discarded. Nothing was installed."}
 
 
-@router.post("/token", dependencies=[Depends(require_api_key)])
+@router.post("/token", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def set_github_token(request: GitHubTokenRequest) -> dict:
     """Saves or clears the GitHub token used for installs.
 
@@ -201,7 +201,7 @@ async def set_github_token(request: GitHubTokenRequest) -> dict:
     return {"message": "Removed the stored GitHub token.", "token_saved": False}
 
 
-@router.post("/reload", dependencies=[Depends(require_api_key)])
+@router.post("/reload", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def reload_skills() -> dict:
     """Re-scans the roots after an edit made outside the app.
 
@@ -250,7 +250,7 @@ async def draft_candidate(candidate_id: int) -> dict:
     }
 
 
-@router.post("/draft", dependencies=[Depends(require_api_key)])
+@router.post("/draft", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def draft_from_analysis(request: SkillDraftRequest) -> dict:
     """A draft for an analysis the user picked, rather than one that recurred.
 
@@ -281,7 +281,7 @@ async def draft_from_analysis(request: SkillDraftRequest) -> dict:
     }
 
 
-@router.post("/candidates/{candidate_id}/dismiss", dependencies=[Depends(require_api_key)])
+@router.post("/candidates/{candidate_id}/dismiss", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def dismiss_candidate(candidate_id: int) -> dict:
     """Stops offering this analysis for promotion.
 
@@ -317,7 +317,7 @@ async def get_skill(name: str, session: Session = Depends(get_session)) -> Skill
     )
 
 
-@router.post("", response_model=SkillDetail, dependencies=[Depends(require_api_key)])
+@router.post("", response_model=SkillDetail, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def create_skill(request: SkillWriteRequest) -> SkillDetail:
     """Writes a new skill into the user-global layer.
 
@@ -347,7 +347,7 @@ async def create_skill(request: SkillWriteRequest) -> SkillDetail:
     return SkillDetail(**skill.to_dict())
 
 
-@router.put("/{name}", response_model=SkillDetail, dependencies=[Depends(require_api_key)])
+@router.put("/{name}", response_model=SkillDetail, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def update_skill(name: str, request: SkillWriteRequest) -> SkillDetail:
     """Rewrites a skill in place, in whichever writable layer defines it."""
     existing = await asyncio.to_thread(skill_registry.get, name)
@@ -376,7 +376,7 @@ async def update_skill(name: str, request: SkillWriteRequest) -> SkillDetail:
     return SkillDetail(**skill.to_dict())
 
 
-@router.post("/{name}/update", dependencies=[Depends(require_api_key)])
+@router.post("/{name}/update", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def update_installed_skill(
     name: str, request: SkillUpdateRequest, session: Session = Depends(get_session)
 ) -> dict:
@@ -406,7 +406,7 @@ async def update_installed_skill(
     return result.to_dict()
 
 
-@router.delete("/{name}", dependencies=[Depends(require_api_key)])
+@router.delete("/{name}", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def delete_skill(name: str) -> dict:
     try:
         # Goes through `install.uninstall` so the index entry goes with the file.

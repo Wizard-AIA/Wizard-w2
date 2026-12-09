@@ -22,6 +22,7 @@ plan on an Ollama reasoning model and generate code on an LM Studio one.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import threading
 import time
@@ -76,6 +77,7 @@ class ModelSpec:
     keep_alive: str = ""
 
     def cache_key(self) -> tuple:
+        key_digest = hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()[:16] if self.api_key else ""
         return (
             self.provider,
             self.base_url,
@@ -84,6 +86,7 @@ class ModelSpec:
             self.max_tokens,
             self.num_ctx,
             self.keep_alive,
+            key_digest,
         )
 
 

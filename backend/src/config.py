@@ -666,6 +666,14 @@ class Settings(BaseSettings):
     # HTTP / transport security
     CORS_ALLOW_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     API_KEY: str = Field(default="", repr=False)  # when set, every mutating route requires X-API-Key
+    #: Multi-tenant hosted browser mode: disables server mutation/local providers,
+    #: enforces per-session capability tokens, and gates turns via demo quota or BYOK.
+    HOSTED_MODE: bool = False
+    HOSTED_FRONTEND_URL: str = ""
+    HOSTED_DEMO_MAX_TURNS: int = 5
+    HOSTED_DEMO_IP_DAILY_TURNS: int = 20
+    HOSTED_DEMO_PROVIDER: Provider = "gemini"
+    HOSTED_DEMO_MODEL: str = "gemini-2.5-flash"
     RATE_LIMIT_MAX_REQUESTS: int = 60
     RATE_LIMIT_WINDOW_SECONDS: int = 60
     WS_MAX_CONCURRENT_PER_IP: int = 4
@@ -883,7 +891,39 @@ class Settings(BaseSettings):
             if not self.OPENAI_API_KEY.strip():
                 self.OPENAI_API_KEY = self.GATEWAY_API_KEY
 
+        if self.HOSTED_MODE:
+            self.apply_hosted_defaults(explicit)
+
         return self
+
+    def apply_hosted_defaults(self, explicit: set[str] | None = None) -> None:
+        """Applies conservative multi-tenant boundaries when ``HOSTED_MODE`` is enabled."""
+        seen = explicit if explicit is not None else set()
+        if self.API_PROVIDER in LOCAL_PROVIDERS:
+            self.API_PROVIDER = self.HOSTED_DEMO_PROVIDER
+        self.DATA_MODE = "cloud-only"
+        if "DATA_SCHEMA_ONLY" not in seen:
+            self.DATA_SCHEMA_ONLY = True
+        self.EXECUTION_BACKEND = "docker"
+        self.HOST_SANDBOX = "require"
+        self.HOST_SANDBOX_NETWORK = "deny"
+        self.SANDBOX_NETWORK_DISABLED = True
+        if "SANDBOX_MEM_LIMIT" not in seen:
+            self.SANDBOX_MEM_LIMIT = "512m"
+        if "MAX_UPLOAD_BYTES" not in seen:
+            self.MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+        if "SESSION_TTL_SECONDS" not in seen:
+            self.SESSION_TTL_SECONDS = 1800
+        if "SESSION_MAX_ACTIVE" not in seen:
+            self.SESSION_MAX_ACTIVE = 16
+        if "QUEUE_MAX_WORKERS" not in seen:
+            self.QUEUE_MAX_WORKERS = 2
+        if self.HOSTED_FRONTEND_URL.strip():
+            frontend_origin = self.HOSTED_FRONTEND_URL.strip().rstrip("/")
+            origins = self.cors_origins
+            if frontend_origin not in origins:
+                origins.append(frontend_origin)
+                self.CORS_ALLOW_ORIGINS = ",".join(origins)
 
     @property
     def system_profile(self) -> str:
@@ -919,12 +959,24 @@ class Settings(BaseSettings):
         return f"{root}{descriptor.openai_suffix}" if descriptor and root else root
 
     def provider_api_key(self, provider: str | None = None) -> str:
-        """This provider's key: the environment first, then the local store.
+        """This provider's key: active BYOK request scope first, then env / local store.
 
-        Environment wins so a container or a CI run keeps behaving as configured;
-        the store is what the settings UI writes to.
+        When a hosted BYOK request scope sets ``allow_server_fallback=False``,
+        the server's own keys and ``credentials.json`` are never exposed.
         """
         name = self.resolve_provider(provider)
+        from src.core.llm.request_keys import current_scope
+
+        scope = current_scope()
+        if scope is not None:
+            byok = (scope.keys.get(name) or "").strip()
+            if byok:
+                return byok
+            if not scope.allow_server_fallback:
+                return ""
+        elif self.HOSTED_MODE:
+            return ""
+
         descriptor = describe(name)
         if descriptor is None:  # pragma: no cover - resolve_provider guarantees one
             return ""
@@ -952,8 +1004,11 @@ class Settings(BaseSettings):
         """The mode in force, with the empty "derive it" value resolved.
 
         Derived rather than defaulted so upgrading a cloud-configured install does
-        not break it in the name of protecting it.
+        not break it in the name of protecting it. Under ``HOSTED_MODE``, every
+        session is restricted to ``cloud-only``.
         """
+        if self.HOSTED_MODE:
+            return "cloud-only"
         chosen = self.DATA_MODE.strip().lower()
         if chosen in ("local-only", "cloud-only", "hybrid"):
             return chosen

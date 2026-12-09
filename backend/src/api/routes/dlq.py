@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from src.api.deps import require_api_key
+from src.api.deps import require_api_key, require_unhosted
 from src.core.database import db_mgr
 from src.core.infra.queue import get_queue
 
 
-router = APIRouter(prefix="/api/dlq", tags=["dlq"], dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/api/dlq", tags=["dlq"], dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 
 
 @router.get("")

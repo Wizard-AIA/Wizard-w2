@@ -23,6 +23,7 @@ and its worker on another must not have one list evict the other.
 from __future__ import annotations
 
 import errno
+import hashlib
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -227,12 +228,23 @@ class ModelRegistry:
             self._cached_at.pop(settings.resolve_provider(provider), None)
 
     def list_models(self, force: bool = False, provider: str | None = None) -> list[ModelInfo]:
+        from src.core.llm.request_keys import current_scope
+
         name = settings.resolve_provider(provider)
+        scope = current_scope()
+        cache_key = name
+        if scope is not None:
+            key = (scope.keys.get(name) or "").strip()
+            if key:
+                cache_key = f"{name}:key:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
+            elif not scope.allow_server_fallback:
+                cache_key = f"{name}:no-key"
+
         now = time.time()
-        cached = self._cache.get(name)
+        cached = self._cache.get(cache_key)
         if not force and cached is not None:
             ttl = CACHE_TTL_SECONDS if cached else FAILURE_TTL_SECONDS
-            if (now - self._cached_at.get(name, 0.0)) < ttl:
+            if (now - self._cached_at.get(cache_key, 0.0)) < ttl:
                 return cached
 
         if name == "ollama":
@@ -246,8 +258,8 @@ class ModelRegistry:
         else:
             models = self._list_gateway(name)
 
-        self._cache[name] = models
-        self._cached_at[name] = now
+        self._cache[cache_key] = models
+        self._cached_at[cache_key] = now
         return models
 
     def available_providers(self, data_mode: str | None = None) -> list[dict[str, Any]]:
@@ -259,21 +271,26 @@ class ModelRegistry:
         """
         mode = normalize(data_mode)
         allowed = allowed_providers(mode)
+        hosted = settings.HOSTED_MODE
         return [
             {
                 "id": descriptor.id,
                 "label": descriptor.label,
                 "kind": descriptor.kind,
                 "base_url": settings.provider_root_url(descriptor.id),
-                "configured": settings.provider_is_configured(descriptor.id),
+                "configured": (
+                    (descriptor.kind == "cloud" and bool(settings.provider_root_url(descriptor.id)))
+                    if hosted
+                    else settings.provider_is_configured(descriptor.id)
+                ),
                 "local": descriptor.kind == "local",
                 "is_default": descriptor.id == settings.API_PROVIDER,
                 "requires_key": descriptor.requires_key,
-                # Never the key itself. `has_key` covers the environment too, so
-                # a container-configured provider does not read as unconfigured.
+                # Never the key itself. Under HOSTED_MODE, reflects only the active
+                # visitor's BYOK/demo scope rather than server-global credentials.
                 "has_key": bool(settings.provider_api_key(descriptor.id)),
-                "key_stored": credential_store.has(descriptor.id),
-                "key_hint": credential_store.hint(descriptor.id),
+                "key_stored": False if hosted else credential_store.has(descriptor.id),
+                "key_hint": "" if hosted else credential_store.hint(descriptor.id),
                 "allowed": descriptor.id in allowed,
                 "hint": descriptor.hint,
                 "docs_url": descriptor.docs_url,

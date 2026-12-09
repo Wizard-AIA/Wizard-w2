@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import secrets
 import shutil
 import threading
 import time
@@ -243,6 +244,10 @@ class Session:
         self.permissions = PermissionState(profile=settings.AGENT_PERMISSION_PROFILE)
         self.executor = CodeExecutor(session_id)
         self.task = TaskState()
+        self.capability_token: str = secrets.token_urlsafe(32)
+        self.byok_keys: dict[str, str] = {}
+        self.demo_turns_used: int = 0
+        self.has_custom_data: bool = False
         self._lock = threading.Lock()
         self._persisted = persist
         # Composite ids of subagents spawned from a `parallel` action (Milestone
@@ -433,6 +438,8 @@ class Session:
     ) -> DatasetHandle:
         """Registers an immutable dataset generation and materialises it into the session workspace."""
         generation = db_mgr.next_dataset_generation(self.id, name) if self._persisted else 1
+        if origin != "hosted-demo":
+            self.has_custom_data = True
         handle = DatasetHandle(
             name=name,
             df=df,
@@ -640,7 +647,9 @@ class Session:
     def has_documents(self) -> bool:
         return bool(self.documents)
 
-    def add_document(self, document: ContextDocument) -> ContextDocument:
+    def add_document(self, document: ContextDocument, *, is_demo: bool = False) -> ContextDocument:
+        if not is_demo:
+            self.has_custom_data = True
         if self._persisted:
             document.generation = db_mgr.next_document_generation(self.id, document.name)
         with self._lock:
@@ -938,6 +947,12 @@ class Session:
             "usage": usage_ledger.totals(self.id),
             "sandboxed": confinement["sandboxed"],
             "execution_backend": backend,
+            "hosted_mode": settings.HOSTED_MODE,
+            "demo_turns_remaining": (
+                max(0, settings.HOSTED_DEMO_MAX_TURNS - self.demo_turns_used) if settings.HOSTED_MODE else None
+            ),
+            "has_custom_data": self.has_custom_data,
+            "byok_providers": sorted(k for k, v in self.byok_keys.items() if v),
             # What the running child actually reports was enforced, not what
             # was configured -- see `security/sandbox/child.py`. `best-effort`
             # on an old kernel or a Windows box without pywin32 can silently
@@ -1007,7 +1022,18 @@ class Session:
         with self._lock:
             self.datasets.clear()
             self.documents.clear()
+            self.byok_keys.clear()
             self.active_dataset = None
+
+    def preload_demo(self) -> None:
+        """Populates the session with a ready-to-query sample dataset and glossary."""
+        from src.core.demo import DEMO_ORIGIN, build_demo_bundle
+
+        datasets, documents = build_demo_bundle()
+        for idx, (filename, frame) in enumerate(datasets):
+            self.add_dataset(filename, frame, source_format="csv", origin=DEMO_ORIGIN, make_active=(idx == 0))
+        for document in documents:
+            self.add_document(document, is_demo=True)
 
     def dispose(self):
         """Explicitly deletes the session, releasing runtimes and removing all persisted rows."""
@@ -1029,6 +1055,7 @@ class Session:
         with self._lock:
             self.datasets.clear()
             self.documents.clear()
+            self.byok_keys.clear()
             self.active_dataset = None
 
 
@@ -1064,6 +1091,8 @@ class SessionManager:
 
     def create(self) -> Session:
         session = Session(uuid.uuid4().hex)
+        if settings.HOSTED_MODE:
+            session.preload_demo()
         with self._lock:
             self._sessions[session.id] = session
         logger.info("Session created", session=session.id, active=len(self._sessions))
@@ -1078,6 +1107,8 @@ class SessionManager:
         if session is not None:
             session.touch()
             return session
+        if settings.HOSTED_MODE:
+            return None
         record = db_mgr.get_session_record(session_id)
         if record is None:
             return None
@@ -1216,7 +1247,10 @@ class SessionManager:
             ]
             sessions = [self._sessions.pop(sid) for sid in expired]
         for session in sessions:
-            session.evict_runtime()
+            if settings.HOSTED_MODE:
+                session.dispose()
+            else:
+                session.evict_runtime()
         if sessions:
             logger.info("Evicted idle session runtimes", count=len(sessions))
         return len(sessions)
@@ -1234,7 +1268,10 @@ class SessionManager:
             victims = [self._sessions.pop(s.id) for s in ordered[:overflow]]
         for session in victims:
             logger.warning("Evicting session runtime to stay within capacity", session=session.id)
-            session.evict_runtime()
+            if settings.HOSTED_MODE:
+                session.dispose()
+            else:
+                session.evict_runtime()
 
     def shutdown(self):
         with self._lock:

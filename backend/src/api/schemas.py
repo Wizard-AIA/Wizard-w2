@@ -159,6 +159,10 @@ class ServerConfig(BaseModel):
     embedding_provider: str = ""
     embedding_model: str = ""
     embeddings_remote_enabled: bool = True
+    hosted_mode: bool = False
+    hosted_demo_max_turns: int = 5
+    hosted_demo_provider: str = "gemini"
+    hosted_demo_model: str = "gemini-2.5-flash"
 
 
 class UpdateConfigPayload(BaseModel):
@@ -228,10 +232,19 @@ class SessionResponse(BaseModel):
     #: without pywin32 can silently apply nothing.
     sandboxed: bool = False
     execution_backend: str = "inprocess"
+    hosted_mode: bool = False
+    demo_turns_remaining: int | None = None
+    has_custom_data: bool = False
+    byok_providers: list[str] = Field(default_factory=list)
     #: What was actually enforced -- "fully enforced", "partial: +fs -network",
     #: "not started" (no runtime yet, nothing to ask) or "unreported" (Docker,
     #: or HOST_SANDBOX=off, where this question does not apply).
     sandbox_detail: str = "unreported"
+
+
+class HostedLLMKeyRequest(BaseModel):
+    provider: ProviderName
+    api_key: str = Field(min_length=1, max_length=512)
 
 
 class ModelInfoResponse(BaseModel):

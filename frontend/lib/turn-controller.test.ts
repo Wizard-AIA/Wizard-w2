@@ -29,6 +29,14 @@ test("the session frame is handled with no turn running", () => {
   assert.equal(ctx.messages.length, 0)
 })
 
+test("the session frame forwards session_token when present", () => {
+  const { effects } = applyFrame(
+    idle(),
+    frame({ type: "session", session_id: "abc", session_token: "cap-tok-123" }),
+  )
+  assert.deepEqual(effects, [{ kind: "session", id: "abc", token: "cap-tok-123" }])
+})
+
 test("usage is recorded once whether or not a turn is running", () => {
   const event = frame({ type: "usage", calls: 2 })
   assert.equal(applyFrame(idle(), event).effects.length, 1)

@@ -14,18 +14,22 @@ import hmac
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from src.api.deps import (
     BUSY_DETAIL,
     SESSION_HEADER,
+    SESSION_TOKEN_HEADER,
+    client_ip,
     get_consent_broker,
     get_orchestrator,
+    hosted_demo_ip_limiter,
     require_api_key,
     resolve_chat_session,
     session_locks,
     turn_lock,
+    verify_session_capability,
     ws_client_ip,
     ws_client_key,
     ws_gate,
@@ -38,7 +42,10 @@ from src.core.agent.events import Event, EventCollector, EventType
 from src.core.agent.orchestrator import AnalysisOrchestrator
 from src.core.agent.routing import is_interrupt_intent
 from src.core.infra.idempotency import IdempotencyConflict, get_idempotency_store, request_fingerprint
+from src.core.llm.request_keys import session_key_scope
+from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.session import Session, session_manager
+from src.providers import exists as provider_exists, is_cloud
 from src.utils.errors import safe_error_message
 from src.utils.logging import logger
 
@@ -48,12 +55,91 @@ router = APIRouter(tags=["chat"])
 _session_locks = session_locks  # the shared per-session arbiter, see `deps.py`
 
 
-def _api_key_from_websocket_protocols(protocols: list[str]) -> str | None:
-    """Decode the browser-safe API-key subprotocol, if the client offered one."""
+class _HostedTurnBlocked(Exception):
+    def __init__(self, message: str, *, code: str = "byok_required", status_code: int = 402):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.status_code = status_code
+
+
+def _hosted_demo_server_key() -> str:
+    demo_provider = settings.HOSTED_DEMO_PROVIDER
+    return {
+        "gemini": settings.GEMINI_API_KEY,
+        "openai": settings.OPENAI_API_KEY,
+        "anthropic": settings.ANTHROPIC_API_KEY,
+        "custom_gateway": settings.GATEWAY_API_KEY,
+    }.get(demo_provider, "").strip()
+
+
+def _authorize_hosted_turn(session: Session, ip_address: str) -> bool:
+    """Validates demo/BYOK eligibility under ``HOSTED_MODE``. Returns ``allow_demo_fallback``."""
+    if not settings.HOSTED_MODE:
+        return False
+
+    roles = [
+        ("manager", session.models.manager_provider),
+        ("worker", session.models.worker_provider),
+    ]
+    if settings.VISION_ENABLED:
+        roles.append(("vision", session.models.vision_provider))
+    resolved_roles = {role: settings.resolve_provider(prov) for role, prov in roles}
+    for role, prov in resolved_roles.items():
+        if prov in LOCAL_PROVIDERS:
+            raise _HostedTurnBlocked(
+                f"Local providers ({prov}) are unavailable for {role} in hosted Cloud Mode.",
+                code="hosted_policy",
+                status_code=403,
+            )
+
+    required_providers = set(resolved_roles.values())
+    if all(session.byok_keys.get(prov) for prov in required_providers):
+        return False
+
+    if session.has_custom_data:
+        raise _HostedTurnBlocked(
+            "You uploaded custom data. Add your own Gemini, OpenAI, or Anthropic API key to analyze custom datasets.",
+            code="byok_required",
+            status_code=402,
+        )
+    if session.demo_turns_used >= settings.HOSTED_DEMO_MAX_TURNS:
+        raise _HostedTurnBlocked(
+            f"Free demo limit reached ({settings.HOSTED_DEMO_MAX_TURNS} turns). "
+            "Add your own Gemini, OpenAI, or Anthropic API key to continue.",
+            code="byok_required",
+            status_code=402,
+        )
+    if not _hosted_demo_server_key():
+        raise _HostedTurnBlocked(
+            "No demo API key is configured on this server. Add your own Gemini, OpenAI, or Anthropic API key.",
+            code="byok_required",
+            status_code=402,
+        )
+    if not hosted_demo_ip_limiter.allow(ip_address):
+        raise _HostedTurnBlocked(
+            "Daily free demo limit reached for your network. Add your own Gemini, OpenAI, or Anthropic API key to continue.",
+            code="byok_required",
+            status_code=402,
+        )
+
+    session.demo_turns_used += 1
+    # Pin demo turns to the configured demo provider/model so guests cannot charge
+    # an expensive tier model against the shared demo key.
+    demo_prov = settings.HOSTED_DEMO_PROVIDER
+    demo_model = settings.HOSTED_DEMO_MODEL
+    session.models.manager_provider = demo_prov
+    session.models.worker_provider = demo_prov
+    session.models.manager = demo_model
+    session.models.worker = demo_model
+    return True
+
+
+def _decode_protocol_secret(protocols: list[str], prefix: str) -> str | None:
     for protocol in protocols:
-        if not protocol.startswith("wizard-api-key."):
+        if not protocol.startswith(prefix):
             continue
-        encoded = protocol.removeprefix("wizard-api-key.")
+        encoded = protocol.removeprefix(prefix)
         try:
             padded = encoded + "=" * (-len(encoded) % 4)
             decoded = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
@@ -61,6 +147,16 @@ def _api_key_from_websocket_protocols(protocols: list[str]) -> str | None:
         except (ValueError, UnicodeDecodeError):
             return None
     return None
+
+
+def _api_key_from_websocket_protocols(protocols: list[str]) -> str | None:
+    """Decode the browser-safe API-key subprotocol, if the client offered one."""
+    return _decode_protocol_secret(protocols, "wizard-api-key.")
+
+
+def _session_token_from_websocket_protocols(protocols: list[str]) -> str | None:
+    """Decode the hosted capability-token subprotocol, if the client offered one."""
+    return _decode_protocol_secret(protocols, "wizard-session-token.")
 
 
 class _Lease:
@@ -150,7 +246,8 @@ async def _cancel_task(
 
 @router.post("/api/chat", response_model=ChatResponse, dependencies=[Depends(require_api_key)])
 async def chat(
-    request: ChatRequest,
+    body: ChatRequest,
+    raw_request: Request,
     response: Response,
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     session: Session = Depends(resolve_chat_session),
@@ -163,9 +260,9 @@ async def chat(
     store = get_idempotency_store()
     fingerprint = request_fingerprint(
         session_id=session.id,
-        message=request.message,
-        mode=request.mode,
-        approved_plan=request.approved_plan,
+        message=body.message,
+        mode=body.mode,
+        approved_plan=body.approved_plan,
     )
 
     if x_idempotency_key:
@@ -196,16 +293,25 @@ async def chat(
     await session_lock.acquire()
 
     try:
-        session.append_message("user", request.message)
+        try:
+            use_demo = _authorize_hosted_turn(session, client_ip(raw_request))
+        except _HostedTurnBlocked as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"message": exc.message, "code": exc.code},
+            ) from exc
+
+        session.append_message("user", body.message)
         collector = EventCollector()
 
-        result = await orchestrator.run(
-            session=session,
-            instruction=request.message,
-            mode=request.mode,
-            emitter=collector,
-            approved_plan=request.approved_plan,
-        )
+        with session_key_scope(session, allow_demo_fallback=use_demo):
+            result = await orchestrator.run(
+                session=session,
+                instruction=body.message,
+                mode=body.mode,
+                emitter=collector,
+                approved_plan=body.approved_plan,
+            )
 
         response.headers[SESSION_HEADER] = session.id
         payload = result.to_dict()
@@ -247,12 +353,21 @@ async def chat_stream(
     body: ChatRequest,
     session: Session = Depends(resolve_chat_session),
     orchestrator: AnalysisOrchestrator = Depends(get_orchestrator),
+    raw_request: Request = None,
 ):
     """Server-Sent Events alternative to WebSocket for proxy-hostile environments."""
 
     session_lock = _session_locks.setdefault(session.id, asyncio.Lock())
     if session_lock.locked():
         raise HTTPException(status_code=409, detail="Analysis already in progress for this session")
+
+    try:
+        use_demo = _authorize_hosted_turn(session, client_ip(raw_request) if raw_request is not None else "unknown")
+    except _HostedTurnBlocked as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"message": exc.message, "code": exc.code},
+        ) from exc
 
     async def event_generator():
         # Taken here, not in the endpoint: a generator that is never iterated
@@ -267,16 +382,19 @@ async def chat_stream(
         session.append_message("user", body.message)
         collector = EventCollector()
         tracked = TerminalEmitter(collector)
+
+        async def _run_with_scope():
+            with session_key_scope(session, allow_demo_fallback=use_demo):
+                return await orchestrator.run(
+                    session=session,
+                    instruction=body.message,
+                    mode=body.mode,
+                    emitter=tracked,
+                    approved_plan=body.approved_plan,
+                )
+
         # Run orchestrator in background task
-        task = asyncio.create_task(
-            orchestrator.run(
-                session=session,
-                instruction=body.message,
-                mode=body.mode,
-                emitter=tracked,
-                approved_plan=body.approved_plan,
-            )
-        )
+        task = asyncio.create_task(_run_with_scope())
         await session_lock.acquire()  # nothing awaits between the check above and here
         try:
             # Stream events as they arrive.
@@ -439,7 +557,20 @@ async def websocket_chat(
         return
 
     session_id = websocket.query_params.get("session") or websocket.headers.get(SESSION_HEADER.lower())
+    ws_session_token = (
+        websocket.headers.get(SESSION_TOKEN_HEADER.lower())
+        or websocket.query_params.get("token")
+        or _session_token_from_websocket_protocols(offered_protocols)
+    )
     resolved = session_manager.get(session_id) if session_id is not None else None
+    if settings.HOSTED_MODE and resolved is not None and not verify_session_capability(resolved, ws_session_token):
+        await websocket.send_json(
+            {"type": EventType.ERROR.value, "content": "Invalid or missing session token.", "code": "unauthorized"}
+        )
+        await websocket.close(code=4001)
+        ws_gate.release(client_host)
+        ws_ip_gate.release(client_addr)
+        return
     session = resolved if resolved is not None else session_manager.create()
 
     emitter = WebSocketEmitter(websocket)
@@ -448,7 +579,10 @@ async def websocket_chat(
     current_emitter: TerminalEmitter | None = None
     cancel_reason: str | None = None
 
-    await websocket.send_json({"type": EventType.SESSION.value, "session_id": session.id})
+    session_frame: dict[str, Any] = {"type": EventType.SESSION.value, "session_id": session.id}
+    if settings.HOSTED_MODE:
+        session_frame["session_token"] = session.capability_token
+    await websocket.send_json(session_frame)
 
     async def resolve_session() -> Session:
         """Re-resolves the socket's session, and counts the frame as activity.
@@ -469,7 +603,10 @@ async def websocket_chat(
         # The id changed underneath the client. Without telling it, its stored
         # id keeps naming the dead session and every later REST call -- upload
         # included -- lands somewhere this socket cannot see.
-        await websocket.send_json({"type": EventType.SESSION.value, "session_id": session.id})
+        refreshed_frame: dict[str, Any] = {"type": EventType.SESSION.value, "session_id": session.id}
+        if settings.HOSTED_MODE:
+            refreshed_frame["session_token"] = session.capability_token
+        await websocket.send_json(refreshed_frame)
         return session
 
     try:
@@ -552,6 +689,20 @@ async def websocket_chat(
                     # reduce the work done to carry it out.
                     mode = "auto" if mode == "planning" else mode
 
+            if isinstance(payload.get("byok_keys"), dict):
+                for prov_name, key_val in payload["byok_keys"].items():
+                    norm_prov = str(prov_name).strip().lower()
+                    if provider_exists(norm_prov) and is_cloud(norm_prov) and isinstance(key_val, str) and key_val.strip():
+                        session.byok_keys[norm_prov] = key_val.strip()
+
+            try:
+                use_demo = _authorize_hosted_turn(session, client_addr)
+            except _HostedTurnBlocked as exc:
+                await websocket.send_json(
+                    {"type": EventType.ERROR.value, "content": exc.message, "code": exc.code}
+                )
+                continue
+
             # Another window on this session may be running a turn. The check and
             # the acquire have no await between them, so nothing can slip in.
             lock = turn_lock(session.id)
@@ -576,6 +727,7 @@ async def websocket_chat(
                 run_approved_search: str | None,
                 run_emitter: TerminalEmitter,
                 lease: _Lease,
+                allow_demo_fallback: bool,
             ):
                 """Runs one turn and reports its own outcome.
 
@@ -595,18 +747,19 @@ async def websocket_chat(
                 """
                 nonlocal cancel_reason
                 try:
-                    await orchestrator.run(
-                        session=run_session,
-                        instruction=run_instruction,
-                        mode=run_mode,
-                        emitter=run_emitter,
-                        approved_plan=run_approved_plan,
-                        approved_search=run_approved_search,
-                        # This socket can carry a consent question to a human and
-                        # bring the answer back, so gated actions may pause here
-                        # instead of resolving to a denial.
-                        can_prompt=True,
-                    )
+                    with session_key_scope(run_session, allow_demo_fallback=allow_demo_fallback):
+                        await orchestrator.run(
+                            session=run_session,
+                            instruction=run_instruction,
+                            mode=run_mode,
+                            emitter=run_emitter,
+                            approved_plan=run_approved_plan,
+                            approved_search=run_approved_search,
+                            # This socket can carry a consent question to a human and
+                            # bring the answer back, so gated actions may pause here
+                            # instead of resolving to a denial.
+                            can_prompt=True,
+                        )
                     if not run_emitter.terminal_sent:
                         await run_emitter(
                             Event(
@@ -635,7 +788,7 @@ async def websocket_chat(
                     lease.release()
 
             current_run = asyncio.ensure_future(
-                run_turn(session, instruction, mode, approved_plan, approved_search, turn_emitter, lease)
+                run_turn(session, instruction, mode, approved_plan, approved_search, turn_emitter, lease, use_demo)
             )
             current_run.add_done_callback(lambda _task, held=lease: held.release())
 

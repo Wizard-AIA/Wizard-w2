@@ -785,6 +785,10 @@ export interface SessionInfo {
   execution_backend: ExecutionBackend
   sandbox_detail?: string
   permissions?: PermissionsInfo
+  hosted_mode?: boolean
+  demo_turns_remaining?: number | null
+  has_custom_data?: boolean
+  byok_providers?: string[]
 }
 
 /**
@@ -936,6 +940,10 @@ export interface ServerConfig {
   embedding_provider?: string
   embedding_model?: string
   embeddings_remote_enabled?: boolean
+  hosted_mode?: boolean
+  hosted_demo_max_turns?: number
+  hosted_demo_provider?: string
+  hosted_demo_model?: string
 }
 
 export interface UpdateConfigPayload {

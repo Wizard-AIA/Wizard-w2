@@ -9,7 +9,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from src.api.deps import SESSION_HEADER, get_connection_store, get_session, require_api_key, require_idle_session
+from src.api.deps import (
+    SESSION_HEADER,
+    get_connection_store,
+    get_session,
+    require_api_key,
+    require_idle_session,
+    require_unhosted,
+)
 from src.api.schemas import (
     ConnectionImportRequest,
     ConnectionImportResponse,
@@ -43,7 +50,7 @@ from src.utils.errors import safe_error_message
 from src.utils.logging import logger
 
 
-router = APIRouter(prefix="/api", tags=["connections"])
+router = APIRouter(prefix="/api", tags=["connections"], dependencies=[Depends(require_unhosted)])
 
 
 _SENSITIVE_OPTION_NAMES = {"password", "passwd", "secret", "token", "api_key", "access_key"}

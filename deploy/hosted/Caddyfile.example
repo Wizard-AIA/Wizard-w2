@@ -1,0 +1,14 @@
+# Caddy HTTPS + WebSocket reverse proxy for Wizard Hosted Cloud Mode.
+#
+# Set CADDY_DOMAIN in .env.hosted to either:
+#   - a custom DNS A-record (e.g. api.wizardw2.com), OR
+#   - <YOUR_OCI_PUBLIC_IP>.sslip.io for zero-cost automatic Let's Encrypt TLS.
+
+{$CADDY_DOMAIN} {
+	encode gzip
+
+	# Health check convenience
+	reverse_proxy backend:8000 {
+		header_up X-Real-IP {remote_host}
+	}
+}

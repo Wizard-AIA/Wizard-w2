@@ -37,6 +37,8 @@ OUTBOUND_TOOLS: frozenset[str] = frozenset({"web_search"})
 
 def normalize(mode: str | None) -> str:
     """A known mode, falling back to the configured default."""
+    if settings.HOSTED_MODE:
+        return "cloud-only"
     candidate = (mode or "").strip().lower()
     return candidate if candidate in DATA_MODES else settings.data_mode
 
@@ -145,10 +147,14 @@ def allowed_providers(mode: str) -> frozenset[str]:
 
 def tool_allowed(mode: str, tool: str) -> bool:
     """Whether a tool that reaches the network itself may run under this mode."""
+    if settings.HOSTED_MODE and tool in OUTBOUND_TOOLS:
+        return False
     return not (normalize(mode) == "local-only" and tool in OUTBOUND_TOOLS)
 
 
 def tool_refusal(tool: str) -> str:
+    if settings.HOSTED_MODE:
+        return f"{tool.replace('_', ' ').title()} is disabled in hosted Cloud Mode."
     return (
         f"This session is set to local-only, so {tool.replace('_', ' ')} is unavailable — "
         "it would send the query off this machine. Change the data mode to allow it."

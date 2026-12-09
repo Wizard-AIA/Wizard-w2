@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from functools import lru_cache
 from threading import Lock
 
-from fastapi import Depends, Header, HTTPException, Query, Request, WebSocket
+from fastapi import Depends, Header, HTTPException, Query, Request, Response, WebSocket
 
 from src.config import settings
 from src.core.agent.consent import ConsentBroker, consent_broker
@@ -26,6 +26,22 @@ from src.utils.logging import logger
 
 
 SESSION_HEADER = "X-Session-Id"
+SESSION_TOKEN_HEADER = "X-Session-Token"
+
+
+def verify_session_capability(session: Session, token: str | None) -> bool:
+    """Checks the per-session capability secret enforced in hosted Cloud Mode."""
+    if not settings.HOSTED_MODE:
+        return True
+    if not token:
+        return False
+    return hmac.compare_digest(token, session.capability_token)
+
+
+def require_unhosted() -> None:
+    """Blocks server-admin and host-local endpoints when ``HOSTED_MODE`` is enabled."""
+    if settings.HOSTED_MODE:
+        raise HTTPException(status_code=403, detail="This feature is disabled in hosted Cloud Mode.")
 
 
 @lru_cache(maxsize=1)
@@ -47,7 +63,11 @@ def require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Ke
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 
-def get_session(x_session_id: str | None = Header(default=None, alias=SESSION_HEADER)) -> Session:
+def get_session(
+    response: Response,
+    x_session_id: str | None = Header(default=None, alias=SESSION_HEADER),
+    x_session_token: str | None = Header(default=None, alias=SESSION_TOKEN_HEADER),
+) -> Session:
     """Resolves the caller's session, creating one only when no id was sent.
 
     The session id is carried in the ``X-Session-Id`` request header, not as a
@@ -66,11 +86,18 @@ def get_session(x_session_id: str | None = Header(default=None, alias=SESSION_HE
     starting with "Session not found".
     """
     if x_session_id is None:
-        return session_manager.create()
-    return require_session(x_session_id)
+        session = session_manager.create()
+        response.headers[SESSION_HEADER] = session.id
+        if settings.HOSTED_MODE:
+            response.headers[SESSION_TOKEN_HEADER] = session.capability_token
+        return session
+    return require_session(x_session_id, x_session_token)
 
 
-def require_session(x_session_id: str | None = Header(default=None, alias=SESSION_HEADER)) -> Session:
+def require_session(
+    x_session_id: str | None = Header(default=None, alias=SESSION_HEADER),
+    x_session_token: str | None = Header(default=None, alias=SESSION_TOKEN_HEADER),
+) -> Session:
     """Like :func:`get_session` but rejects an unknown id instead of silently creating one."""
     session = session_manager.get(x_session_id)
     if session is None:
@@ -78,12 +105,16 @@ def require_session(x_session_id: str | None = Header(default=None, alias=SESSIO
             status_code=404,
             detail="Session not found or expired. Create a new session and re-upload your data.",
         )
+    if not verify_session_capability(session, x_session_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing session token.")
     return session
 
 
 def get_session_for_link(
     x_session_id: str | None = Header(default=None, alias=SESSION_HEADER),
     session_query: str | None = Query(default=None, alias="session"),
+    x_session_token: str | None = Header(default=None, alias=SESSION_TOKEN_HEADER),
+    token_query: str | None = Query(default=None, alias="token"),
 ) -> Session:
     """Like :func:`require_session`, but also accepts the id as a query param.
 
@@ -98,12 +129,13 @@ def get_session_for_link(
             status_code=404,
             detail="Session not found or expired. Create a new session and re-upload your data.",
         )
+    if not verify_session_capability(session, x_session_token or token_query):
+        raise HTTPException(status_code=401, detail="Invalid or missing session token.")
     return session
 
 
-def require_dataset(x_session_id: str | None = Header(default=None, alias=SESSION_HEADER)) -> Session:
+def require_dataset(session: Session = Depends(get_session)) -> Session:
     """Resolves a session that must already have an active dataset."""
-    session = get_session(x_session_id)
     if not session.has_data:
         raise HTTPException(
             status_code=412,
@@ -130,13 +162,13 @@ def require_idle_session(session: Session = Depends(get_session)) -> Session:
     return session
 
 
-def resolve_chat_session(x_session_id: str | None = Header(default=None, alias=SESSION_HEADER)) -> Session:
+def resolve_chat_session(session: Session = Depends(get_session)) -> Session:
     """Resolve a chat session without requiring an uploaded dataset.
 
     Conversation turns are valid before data exists. Endpoints that genuinely
     operate on rows continue to depend on :func:`require_dataset`.
     """
-    return get_session(x_session_id)
+    return session
 
 
 # Below: factory functions for FastAPI's `Depends()`, one per process-wide
@@ -228,6 +260,11 @@ rate_limiter = SlidingWindowRateLimiter(
 ip_rate_limiter = SlidingWindowRateLimiter(
     max_requests=settings.RATE_LIMIT_MAX_REQUESTS * settings.RATE_LIMIT_IP_BURST_MULTIPLIER,
     window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
+)
+
+hosted_demo_ip_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.HOSTED_DEMO_IP_DAILY_TURNS,
+    window_seconds=86400,
 )
 
 

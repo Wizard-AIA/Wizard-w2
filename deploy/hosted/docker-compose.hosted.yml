@@ -1,0 +1,87 @@
+# Always-free OCI Ampere A1 (VM.Standard.A1.Flex, 2 OCPU / 12 GB RAM) hosted stack.
+# Usage from repository root:
+#   cp deploy/hosted/.env.hosted.example deploy/hosted/.env.hosted
+#   cp deploy/hosted/Caddyfile.example deploy/hosted/Caddyfile
+#   docker build --build-arg SANDBOX_TIER=standard -t wizard-sandbox:standard backend/docker
+#   docker compose -f deploy/hosted/docker-compose.hosted.yml --env-file deploy/hosted/.env.hosted up -d --build
+
+services:
+  backend:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    user: root
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - path: .env.hosted
+        required: false
+    ports:
+      - "${WIZARD_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    environment:
+      - HOSTED_MODE=true
+      - EXECUTION_BACKEND=docker
+      - SANDBOX_NETWORK_DISABLED=true
+      - HOST_SANDBOX=require
+      - HOST_SANDBOX_NETWORK=deny
+      - SYSTEM_PROFILE=server
+    volumes:
+      - ../../backend:/app
+      - ../../workspace:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      redis:
+        condition: service_started
+    networks:
+      wizard_net:
+        ipv4_address: 172.28.0.20
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen("http://localhost:8000/health/ready", timeout=4).status == 200 else 1)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      wizard_net:
+        ipv4_address: 172.28.0.30
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    env_file:
+      - path: .env.hosted
+        required: false
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      wizard_net:
+        ipv4_address: 172.28.0.10
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  wizard_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

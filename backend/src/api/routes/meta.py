@@ -10,7 +10,14 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import JSONResponse
 
-from src.api.deps import BUSY_DETAIL, get_credential_store, get_session, require_api_key, require_idle_session
+from src.api.deps import (
+    BUSY_DETAIL,
+    get_credential_store,
+    get_session,
+    require_api_key,
+    require_idle_session,
+    require_unhosted,
+)
 from src.api.schemas import (
     DataModeRequest,
     DataModeResponse,
@@ -49,6 +56,7 @@ from src.core.ingest.loader import DatasetLoader
 from src.core.llm import LLMRole, llm_provider, model_registry, usage_ledger
 from src.core.llm.downloader import ProviderNotDownloadable, model_downloader
 from src.core.llm.reasoning import looks_like_reasoning_model
+from src.core.llm.request_keys import session_key_scope
 from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.permissions import CATEGORIES, describe_profile, normalize as normalize_profile
 from src.core.security.sandbox import capability as sandbox_capability
@@ -171,6 +179,8 @@ def performance_notes() -> list[str]:
     longer distinguishes a user's choice from a derived one by the time anybody
     can ask. Comparing against the measured machine works either way.
     """
+    if settings.HOSTED_MODE:
+        return []
     host = host_info()
     notes: list[str] = []
 
@@ -328,8 +338,8 @@ async def server_config() -> ServerConfig:
         subagent_enabled=settings.SUBAGENT_ENABLED,
         subagent_max_iterations=settings.SUBAGENT_MAX_ITERATIONS,
         agent_emit_script=settings.AGENT_EMIT_SCRIPT,
-        ollama_base_url=settings.OLLAMA_BASE_URL,
-        lmstudio_base_url=settings.LMSTUDIO_BASE_URL,
+        ollama_base_url="" if settings.HOSTED_MODE else settings.OLLAMA_BASE_URL,
+        lmstudio_base_url="" if settings.HOSTED_MODE else settings.LMSTUDIO_BASE_URL,
         openai_base_url=settings.OPENAI_BASE_URL,
         anthropic_base_url=settings.ANTHROPIC_BASE_URL,
         gemini_base_url=settings.GEMINI_BASE_URL,
@@ -342,6 +352,10 @@ async def server_config() -> ServerConfig:
         embedding_provider=settings.EMBEDDING_PROVIDER,
         embedding_model=settings.EMBEDDING_REMOTE_MODEL,
         embeddings_remote_enabled=settings.EMBEDDINGS_REMOTE_ENABLED,
+        hosted_mode=settings.HOSTED_MODE,
+        hosted_demo_max_turns=settings.HOSTED_DEMO_MAX_TURNS,
+        hosted_demo_provider=settings.HOSTED_DEMO_PROVIDER,
+        hosted_demo_model=settings.HOSTED_DEMO_MODEL,
     )
 
 
@@ -390,8 +404,16 @@ def _persist_env_file(updates: dict[str, str]) -> None:
         logger.warning("Could not write .env update to disk", error=str(exc), path=str(target_path))
 
 
-@router.patch("/api/config", response_model=ServerConfig, dependencies=[Depends(require_api_key)])
-@router.post("/api/config", response_model=ServerConfig, dependencies=[Depends(require_api_key)])
+@router.patch(
+    "/api/config",
+    response_model=ServerConfig,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
+@router.post(
+    "/api/config",
+    response_model=ServerConfig,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def update_server_config(
     payload: UpdateConfigPayload,
     credentials: CredentialStore = Depends(get_credential_store),
@@ -721,6 +743,16 @@ async def set_data_mode(request: DataModeRequest, session: Session = Depends(get
     Its next call is refused until the user picks a model for it: Wizard never
     chooses a provider for them.
     """
+    if settings.HOSTED_MODE:
+        if request.mode is not None and request.mode != "cloud-only":
+            raise HTTPException(
+                status_code=409,
+                detail="Hosted Cloud Mode supports cloud-only mode only. Install locally for local or hybrid mode.",
+            )
+        if request.schema_only is not None:
+            session.data_policy.schema_only = request.schema_only
+        return _data_mode_response(session)
+
     _require_local_providers(request.mode)
     if request.mode is not None:
         settings.DATA_MODE = request.mode
@@ -829,13 +861,19 @@ async def list_providers(session: Session = Depends(get_session)) -> ProvidersRe
 
     Network-free by construction — this renders on every page load.
     """
+    demo_ok = not session.has_custom_data and session.demo_turns_used < settings.HOSTED_DEMO_MAX_TURNS
+    with session_key_scope(session, allow_demo_fallback=demo_ok):
+        entries = model_registry.available_providers(session.data_mode)
     return ProvidersResponse(
-        providers=[ProviderInfo(**entry) for entry in model_registry.available_providers(session.data_mode)],
+        providers=[ProviderInfo(**entry) for entry in entries],
         data_mode=session.data_mode,  # type: ignore[arg-type]
     )
 
 
-@router.put("/api/providers/{provider}/credentials", dependencies=[Depends(require_api_key)])
+@router.put(
+    "/api/providers/{provider}/credentials",
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def set_provider_credential(
     provider: str,
     request: ProviderCredentialRequest,
@@ -852,7 +890,10 @@ async def set_provider_credential(
     return {"status": "saved", "provider": provider, "key_hint": credential_store.hint(provider)}
 
 
-@router.delete("/api/providers/{provider}/credentials", dependencies=[Depends(require_api_key)])
+@router.delete(
+    "/api/providers/{provider}/credentials",
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def delete_provider_credential(
     provider: str,
     credential_store: CredentialStore = Depends(get_credential_store),
@@ -888,21 +929,29 @@ async def list_models(
     possibly-unreachable host, so it runs off the event loop.
     """
     resolved = settings.resolve_provider(provider)
-    models = await asyncio.to_thread(model_registry.list_models, refresh, resolved)
-    suggested = await asyncio.to_thread(model_registry.suggest, resolved)
-    # Each role is described by its own backend, not by the one being listed:
-    # after a switch to local-only the picker showed cloud model names.
-    providers = {
-        role.value: settings.resolve_provider(
-            session.models.provider_for(role.value) or getattr(settings, f"{role.value.upper()}_PROVIDER", "") or None
-        )
-        for role in (LLMRole.MANAGER, LLMRole.WORKER, LLMRole.VISION)
-    }
-    chosen = {
-        role: session.models.model_for(role)
-        or await asyncio.to_thread(llm_provider.default_model_for, LLMRole(role), role_provider)
-        for role, role_provider in providers.items()
-    }
+    demo_ok = not session.has_custom_data and session.demo_turns_used < settings.HOSTED_DEMO_MAX_TURNS
+
+    def _discover():
+        with session_key_scope(session, allow_demo_fallback=demo_ok):
+            found = model_registry.list_models(refresh, resolved)
+            sugg = model_registry.suggest(resolved)
+            provs = model_registry.available_providers(session.data_mode)
+            err = model_registry.error_for(resolved) if not found else None
+            provs_by_role = {
+                role.value: settings.resolve_provider(
+                    session.models.provider_for(role.value)
+                    or getattr(settings, f"{role.value.upper()}_PROVIDER", "")
+                    or None
+                )
+                for role in (LLMRole.MANAGER, LLMRole.WORKER, LLMRole.VISION)
+            }
+            chosen_models = {
+                role: session.models.model_for(role) or llm_provider.default_model_for(LLMRole(role), role_provider)
+                for role, role_provider in provs_by_role.items()
+            }
+            return found, sugg, provs, err, provs_by_role, chosen_models
+
+    models, suggested, available_provs, discovery_err, providers, chosen = await asyncio.to_thread(_discover)
 
     return ModelListResponse(
         provider=resolved,
@@ -919,12 +968,16 @@ async def list_models(
             "worker_provider": providers["worker"],
             "vision_provider": providers["vision"],
         },
-        providers=[ProviderInfo(**entry) for entry in model_registry.available_providers(session.data_mode)],
-        error=model_registry.error_for(resolved) if not models else None,
+        providers=[ProviderInfo(**entry) for entry in available_provs],
+        error=discovery_err,
     )
 
 
-@router.get("/api/models/downloads", response_model=ModelDownloadsResponse, dependencies=[Depends(require_api_key)])
+@router.get(
+    "/api/models/downloads",
+    response_model=ModelDownloadsResponse,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def list_downloads(provider: str | None = None) -> ModelDownloadsResponse:
     """In-flight and just-finished installs, plus whether this provider allows them.
 
@@ -942,7 +995,7 @@ async def list_downloads(provider: str | None = None) -> ModelDownloadsResponse:
     "/api/models/download",
     response_model=ModelDownloadState,
     status_code=202,
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
 )
 async def download_model(request: ModelDownloadRequest) -> ModelDownloadState:
     """Starts installing a model. Returns immediately; poll ``/api/models/downloads``."""
@@ -956,13 +1009,13 @@ async def download_model(request: ModelDownloadRequest) -> ModelDownloadState:
     return ModelDownloadState(**state.to_dict())
 
 
-@router.post("/api/models/download/cancel", dependencies=[Depends(require_api_key)])
+@router.post("/api/models/download/cancel", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def cancel_download(request: ModelDownloadRequest) -> dict:
     cancelled = await asyncio.to_thread(model_downloader.cancel, request.provider, request.model)
     return {"status": "cancelling" if cancelled else "not_running"}
 
 
-@router.delete("/api/models/installed", dependencies=[Depends(require_api_key)])
+@router.delete("/api/models/installed", dependencies=[Depends(require_api_key), Depends(require_unhosted)])
 async def delete_model(model: str, provider: str | None = None, confirm: str | None = None) -> dict:
     """Removes an installed model. Ollama only — LM Studio's CLI has no delete.
 
@@ -1011,10 +1064,16 @@ async def select_models(selection: ModelSelection, session: Session = Depends(re
         # Resolve every suggested model before touching the live preferences. The
         # lock prevents a turn from observing a provider with its old model id.
         suggestions: dict[str, str | None] = {}
+        demo_ok = not session.has_custom_data and session.demo_turns_used < settings.HOSTED_DEMO_MAX_TURNS
+
+        def _suggest_for(prov: str) -> dict[str, str | None]:
+            with session_key_scope(session, allow_demo_fallback=demo_ok):
+                return model_registry.suggest(prov)
+
         for role in ("manager", "worker", "vision"):
             provider = getattr(selection, f"{role}_provider")
             if provider is not None and getattr(selection, role) is None:
-                suggested = await asyncio.to_thread(model_registry.suggest, provider)
+                suggested = await asyncio.to_thread(_suggest_for, provider)
                 suggestions[role] = suggested.get(role)
 
         for role in ("manager", "worker", "vision"):

@@ -5,6 +5,8 @@ __pycache__/
 
 # Environments
 .env
+.env.hosted
+deploy/hosted/Caddyfile
 .venv
 .venv_313/
 env/

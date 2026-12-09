@@ -7,6 +7,7 @@ import { api, SETTINGS_CHANGED } from "@/lib/api"
 import type { DataMode, DataModeInfo, UsageTotals } from "@/lib/types"
 import { setUsage, useUsage } from "@/lib/usage-store"
 import { cn } from "@/lib/utils"
+import { useWorkspace } from "@/lib/workspace-context"
 
 /**
  * The trust-critical control, and the reason it lives in the rail.
@@ -51,6 +52,8 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const { config } = useWorkspace()
+  const hostedLocked = Boolean(config?.hosted_mode)
   // Read from the shared store rather than held here: the chat socket learns
   // what a turn cost the moment it ends, and this component is nowhere near it.
   const usage = useUsage()
@@ -146,15 +149,21 @@ export function DataModeControl({ onChanged }: { onChanged?: () => void }) {
           <p className="px-2 pb-1.5 pt-1 text-[10.5px] uppercase tracking-[0.12em] text-muted-foreground">
             Where your data may go
           </p>
+          {hostedLocked && (
+            <p className="px-2 pb-2 text-[11px] text-muted-foreground">
+              Hosted Cloud Mode uses cloud-only. Install Wizard locally for Local or Hybrid mode.
+            </p>
+          )}
           {error && <p role="alert" className="px-2 pb-2 text-[11px] text-warning">{error}</p>}
           {MODES.map((option) => {
             const OptionIcon = option.icon
             const active = option.key === info?.mode
+            const disabledInHosted = hostedLocked && option.key !== "cloud-only"
             return (
               <button
                 key={option.key}
                 type="button"
-                disabled={saving}
+                disabled={saving || disabledInHosted}
                 onClick={() => void choose(option.key)}
                 className={cn(
                   "flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left",
