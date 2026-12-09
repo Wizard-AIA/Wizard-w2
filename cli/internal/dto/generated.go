@@ -18,21 +18,25 @@ type DatasetSummary struct {
 }
 
 type SessionResponse struct {
-	ActiveDataset    *string          `json:"active_dataset,omitempty"`
-	CreatedAt        float64          `json:"created_at"`
-	DataMode         string           `json:"data_mode,omitempty"`
-	DataPolicy       map[string]any   `json:"data_policy,omitempty"`
-	Datasets         []map[string]any `json:"datasets,omitempty"`
-	Documents        []map[string]any `json:"documents,omitempty"`
-	ExecutionBackend string           `json:"execution_backend,omitempty"`
-	HasData          bool             `json:"has_data"`
-	LastSeen         float64          `json:"last_seen"`
-	Models           map[string]any   `json:"models,omitempty"`
-	Permissions      map[string]any   `json:"permissions,omitempty"`
-	SandboxDetail    string           `json:"sandbox_detail,omitempty"`
-	Sandboxed        *bool            `json:"sandboxed,omitempty"`
-	SessionID        string           `json:"session_id"`
-	Usage            map[string]any   `json:"usage,omitempty"`
+	ActiveDataset      *string          `json:"active_dataset,omitempty"`
+	ByokProviders      []string         `json:"byok_providers,omitempty"`
+	CreatedAt          float64          `json:"created_at"`
+	DataMode           string           `json:"data_mode,omitempty"`
+	DataPolicy         map[string]any   `json:"data_policy,omitempty"`
+	Datasets           []map[string]any `json:"datasets,omitempty"`
+	DemoTurnsRemaining *int64           `json:"demo_turns_remaining,omitempty"`
+	Documents          []map[string]any `json:"documents,omitempty"`
+	ExecutionBackend   string           `json:"execution_backend,omitempty"`
+	HasCustomData      *bool            `json:"has_custom_data,omitempty"`
+	HasData            bool             `json:"has_data"`
+	HostedMode         *bool            `json:"hosted_mode,omitempty"`
+	LastSeen           float64          `json:"last_seen"`
+	Models             map[string]any   `json:"models,omitempty"`
+	Permissions        map[string]any   `json:"permissions,omitempty"`
+	SandboxDetail      string           `json:"sandbox_detail,omitempty"`
+	Sandboxed          *bool            `json:"sandboxed,omitempty"`
+	SessionID          string           `json:"session_id"`
+	Usage              map[string]any   `json:"usage,omitempty"`
 }
 
 type SessionListItem struct {

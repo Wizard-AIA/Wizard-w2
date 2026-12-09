@@ -32,7 +32,9 @@ from src.providers import exists as provider_exists, is_cloud
 router = APIRouter(prefix="/api", tags=["session"], dependencies=[Depends(require_api_key)])
 
 
-@router.get("/sessions", response_model=SessionListResponse, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
+@router.get(
+    "/sessions", response_model=SessionListResponse, dependencies=[Depends(require_api_key), Depends(require_unhosted)]
+)
 async def list_sessions(limit: int = 50) -> SessionListResponse:
     """Lists durable registered sessions ordered by most recent activity."""
     rows = session_manager.list_sessions(limit=max(1, min(int(limit), 200)))

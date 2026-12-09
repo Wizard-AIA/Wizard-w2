@@ -96,6 +96,7 @@ async def upload_dataset(
         catalog: dict = {}
         if clean:
             try:
+
                 def _clean_with_scope():
                     with session_key_scope(session, allow_demo_fallback=False):
                         return science_agent.clean_dataset(df, session, filename)

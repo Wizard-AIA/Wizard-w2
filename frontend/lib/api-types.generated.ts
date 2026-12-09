@@ -449,6 +449,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/session/llm-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Session Llm Key
+         * @description Stores a visitor's BYOK API key strictly in memory for their session.
+         */
+        put: operations["set_session_llm_key_api_session_llm_keys_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session/llm-keys/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Session Llm Key
+         * @description Removes a visitor's in-memory BYOK key for ``provider``.
+         */
+        delete: operations["delete_session_llm_key_api_session_llm_keys__provider__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session/preload-demo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preload Demo Dataset
+         * @description Re-loads the built-in multi-table sample dataset and glossary.
+         */
+        post: operations["preload_demo_dataset_api_session_preload_demo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/session/reset": {
         parameters: {
             query?: never;
@@ -2043,6 +2103,13 @@ export interface components {
             /** Model Provider */
             model_provider: string;
         };
+        /** HostedLLMKeyRequest */
+        HostedLLMKeyRequest: {
+            /** Provider */
+            provider: string;
+            /** Api Key */
+            api_key: string;
+        };
         /** JobResponse */
         JobResponse: {
             /** Id */
@@ -2720,6 +2787,26 @@ export interface components {
              * @default true
              */
             embeddings_remote_enabled: boolean;
+            /**
+             * Hosted Mode
+             * @default false
+             */
+            hosted_mode: boolean;
+            /**
+             * Hosted Demo Max Turns
+             * @default 5
+             */
+            hosted_demo_max_turns: number;
+            /**
+             * Hosted Demo Provider
+             * @default gemini
+             */
+            hosted_demo_provider: string;
+            /**
+             * Hosted Demo Model
+             * @default gemini-2.5-flash
+             */
+            hosted_demo_model: string;
         };
         /** SessionExportResponse */
         SessionExportResponse: {
@@ -2823,6 +2910,20 @@ export interface components {
              * @default inprocess
              */
             execution_backend: string;
+            /**
+             * Hosted Mode
+             * @default false
+             */
+            hosted_mode: boolean;
+            /** Demo Turns Remaining */
+            demo_turns_remaining?: number | null;
+            /**
+             * Has Custom Data
+             * @default false
+             */
+            has_custom_data: boolean;
+            /** Byok Providers */
+            byok_providers?: string[];
             /**
              * Sandbox Detail
              * @default unreported
@@ -3640,6 +3741,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3672,6 +3774,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3708,6 +3811,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -3746,6 +3850,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -3780,6 +3885,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3812,6 +3918,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3848,6 +3955,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3954,6 +4062,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -3989,6 +4098,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4021,6 +4131,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4298,6 +4409,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4361,6 +4473,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4389,12 +4502,118 @@ export interface operations {
             };
         };
     };
+    set_session_llm_key_api_session_llm_keys_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedLLMKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_session_llm_key_api_session_llm_keys__provider__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
+            };
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preload_demo_dataset_api_session_preload_demo_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Key"?: string | null;
+                "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     reset_namespace_api_session_reset_post: {
         parameters: {
             query?: never;
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4430,6 +4649,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4462,6 +4682,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4497,6 +4718,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4533,6 +4755,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4569,6 +4792,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -4605,6 +4829,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -4639,6 +4864,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -4681,6 +4907,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4713,6 +4940,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4745,6 +4973,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -4781,6 +5010,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4819,6 +5049,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4855,6 +5086,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4889,6 +5121,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4923,6 +5156,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4961,6 +5195,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -4999,6 +5234,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -5037,6 +5273,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5076,6 +5313,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5106,10 +5344,12 @@ export interface operations {
         parameters: {
             query?: {
                 session?: string | null;
+                token?: string | null;
             };
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 file_path: string;
@@ -5144,6 +5384,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 file_path: string;
@@ -5180,6 +5421,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5247,6 +5489,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5452,6 +5695,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5484,6 +5728,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 candidate_id: number;
@@ -5592,6 +5837,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -5698,6 +5944,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -5738,6 +5985,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5801,6 +6049,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5835,6 +6084,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 name: string;
@@ -5905,6 +6155,7 @@ export interface operations {
                 "X-Idempotency-Key"?: string | null;
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -5941,6 +6192,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -6075,10 +6327,12 @@ export interface operations {
             query?: {
                 format?: string;
                 session?: string | null;
+                token?: string | null;
             };
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 message_id: number;
@@ -6113,6 +6367,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -6145,6 +6400,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -6181,6 +6437,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -6213,6 +6470,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -6249,6 +6507,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;
@@ -6283,6 +6542,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;
@@ -6319,6 +6579,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;
@@ -6353,6 +6614,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;
@@ -6387,6 +6649,7 @@ export interface operations {
             header?: {
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;
@@ -6429,6 +6692,7 @@ export interface operations {
                 "Last-Event-ID"?: string | null;
                 "X-API-Key"?: string | null;
                 "X-Session-Id"?: string | null;
+                "X-Session-Token"?: string | null;
             };
             path: {
                 run_id: string;

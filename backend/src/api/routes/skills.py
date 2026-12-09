@@ -121,7 +121,11 @@ async def list_skills(session: Session = Depends(get_session)) -> SkillListRespo
 # ------------------------------------------------------------------ #
 # Installing from GitHub
 # ------------------------------------------------------------------ #
-@router.post("/install/preview", response_model=SkillInstallPreviewResponse, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
+@router.post(
+    "/install/preview",
+    response_model=SkillInstallPreviewResponse,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def preview_install(
     request: SkillInstallRequest, session: Session = Depends(get_session)
 ) -> SkillInstallPreviewResponse:
@@ -167,7 +171,11 @@ async def list_pending() -> SkillPendingListResponse:
     )
 
 
-@router.post("/pending/{pending_id}/approve", response_model=SkillDetail, dependencies=[Depends(require_api_key), Depends(require_unhosted)])
+@router.post(
+    "/pending/{pending_id}/approve",
+    response_model=SkillDetail,
+    dependencies=[Depends(require_api_key), Depends(require_unhosted)],
+)
 async def approve_pending(pending_id: str) -> SkillDetail:
     """Installs a reviewed skill into the user-global layer."""
     try:

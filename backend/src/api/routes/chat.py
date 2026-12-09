@@ -692,15 +692,18 @@ async def websocket_chat(
             if isinstance(payload.get("byok_keys"), dict):
                 for prov_name, key_val in payload["byok_keys"].items():
                     norm_prov = str(prov_name).strip().lower()
-                    if provider_exists(norm_prov) and is_cloud(norm_prov) and isinstance(key_val, str) and key_val.strip():
+                    if (
+                        provider_exists(norm_prov)
+                        and is_cloud(norm_prov)
+                        and isinstance(key_val, str)
+                        and key_val.strip()
+                    ):
                         session.byok_keys[norm_prov] = key_val.strip()
 
             try:
                 use_demo = _authorize_hosted_turn(session, client_addr)
             except _HostedTurnBlocked as exc:
-                await websocket.send_json(
-                    {"type": EventType.ERROR.value, "content": exc.message, "code": exc.code}
-                )
+                await websocket.send_json({"type": EventType.ERROR.value, "content": exc.message, "code": exc.code})
                 continue
 
             # Another window on this session may be running a turn. The check and

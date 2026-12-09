@@ -79,9 +79,7 @@ def test_hosted_capability_token_blocks_forged_and_cross_session_access(hosted_e
 
         # Missing or wrong token is rejected.
         assert client.get("/api/session", headers={"X-Session-Id": sid}).status_code == 401
-        assert (
-            client.get("/api/session", headers={"X-Session-Id": sid, "X-Session-Token": "wrong"}).status_code == 401
-        )
+        assert client.get("/api/session", headers={"X-Session-Id": sid, "X-Session-Token": "wrong"}).status_code == 401
         # Valid token succeeds.
         assert client.get("/api/session", headers={"X-Session-Id": sid, "X-Session-Token": tok}).status_code == 200
 
@@ -90,7 +88,10 @@ def test_hosted_capability_token_blocks_forged_and_cross_session_access(hosted_e
         assert client.get("/api/sessions", headers=headers).status_code == 403
         assert client.get(f"/api/sessions/{sid}/export", headers=headers).status_code == 403
         assert client.patch("/api/config", json={"host_sandbox": "off"}, headers=headers).status_code == 403
-        assert client.put("/api/providers/openai/credentials", json={"api_key": "sk-x"}, headers=headers).status_code == 403
+        assert (
+            client.put("/api/providers/openai/credentials", json={"api_key": "sk-x"}, headers=headers).status_code
+            == 403
+        )
         assert client.get("/api/models/downloads", headers=headers).status_code == 403
         assert client.get("/api/connections", headers=headers).status_code == 403
         assert client.get("/api/dlq", headers=headers).status_code == 403
@@ -111,7 +112,9 @@ def test_hosted_demo_quota_and_byok_isolation(hosted_env, monkeypatch: pytest.Mo
     async def fake_run(*, session, instruction, **_kwargs):
         prov = settings.resolve_provider(session.models.manager_provider)
         seen_keys.append(settings.provider_api_key(prov))
-        return RunResult(answer=f"ok:{instruction}", code="print(1)", thought="", plan="", image=None, status="completed")
+        return RunResult(
+            answer=f"ok:{instruction}", code="print(1)", thought="", plan="", image=None, status="completed"
+        )
 
     monkeypatch.setattr(orchestrator, "run", fake_run)
 
@@ -149,7 +152,12 @@ def test_hosted_demo_quota_and_byok_isolation(hosted_env, monkeypatch: pytest.Mo
         assert saved.json()["byok_providers"] == ["openai"]
         model_switched = client.post(
             "/api/models",
-            json={"manager_provider": "openai", "manager": "gpt-4o-mini", "worker_provider": "openai", "worker": "gpt-4o-mini"},
+            json={
+                "manager_provider": "openai",
+                "manager": "gpt-4o-mini",
+                "worker_provider": "openai",
+                "worker": "gpt-4o-mini",
+            },
             headers=headers,
         )
         assert model_switched.status_code == 200
