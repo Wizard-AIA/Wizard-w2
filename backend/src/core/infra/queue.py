@@ -384,7 +384,8 @@ def get_queue() -> JobQueue:
             if settings.redis_enabled:
                 import importlib.util
 
-                if importlib.util.find_spec("redis.asyncio") is not None:
+                has_redis = importlib.util.find_spec("redis") is not None
+                if has_redis and importlib.util.find_spec("redis.asyncio") is not None:
                     _queue = RedisJobQueue()
                 else:
                     _queue = JobQueue()
