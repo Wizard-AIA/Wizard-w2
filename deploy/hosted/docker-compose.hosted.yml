@@ -29,6 +29,8 @@ services:
       - ../../backend:/app
       - ../../workspace:/workspace
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_started
