@@ -239,3 +239,58 @@ def test_byok_model_specs_never_share_cached_clients() -> None:
     real_b = replace(spec_a, api_key="key-beta")
     del spec_a_with_key
     assert real_a.cache_key() != real_b.cache_key()
+
+
+def test_network_disabled_sandbox_relays_protocol_over_docker_exec(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import struct
+
+    from src.core.tools.sandbox import SandboxSession, _DockerExecSocket
+
+    monkeypatch.setattr(settings, "SANDBOX_NETWORK_DISABLED", True)
+    monkeypatch.setattr(settings, "SANDBOX_EXEC_TIMEOUT", 10)
+
+    class FakeRawSock:
+        def __init__(self, rx_bytes: bytes) -> None:
+            self._rx = rx_bytes
+            self._pos = 0
+            self.sent: list[bytes] = []
+            self.timeout = None
+
+        def settimeout(self, t) -> None:
+            self.timeout = t
+
+        def sendall(self, data: bytes) -> None:
+            self.sent.append(data)
+
+        def recv(self, n: int) -> bytes:
+            chunk = self._rx[self._pos : self._pos + n]
+            self._pos += len(chunk)
+            return chunk
+
+    class FakeExecStream:
+        def __init__(self, raw_sock) -> None:
+            self._sock = raw_sock
+
+        def close(self) -> None:
+            pass
+
+    def docker_frame(stream_type: int, payload: bytes) -> bytes:
+        return struct.pack(">B3sI", stream_type, b"\x00\x00\x00", len(payload)) + payload
+
+    reply_payload = json.dumps({"pong": True}).encode("utf-8")
+    framed_daemon_msg = struct.pack(">I", len(reply_payload)) + reply_payload
+    rx = docker_frame(2, b"ignored stderr warning\n") + docker_frame(1, framed_daemon_msg)
+    raw = FakeRawSock(rx)
+
+    class FakeContainer:
+        def exec_run(self, cmd, **_kwargs):
+            return SimpleNamespace(output=FakeExecStream(raw))
+
+    sess = SandboxSession(client=None, session_id="relay-1", workspace_dir=tmp_path)
+    sess.container = FakeContainer()
+    sess._network_disabled = True
+    assert isinstance(sess._open_socket(5.0), _DockerExecSocket)
+    reply = sess._request({"action": "ping"})
+    assert reply["pong"] is True
+    assert raw.sent

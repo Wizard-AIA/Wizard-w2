@@ -32,6 +32,7 @@ import io
 import os
 import secrets
 import socket
+import struct
 import tarfile
 import threading
 import time
@@ -70,6 +71,89 @@ def _bind_host() -> str:
     return "0.0.0.0" if _in_container() else "127.0.0.1"
 
 
+_EXEC_RELAY_SCRIPT = """import json, socket, struct, sys
+sock = socket.create_connection(("127.0.0.1", %d), timeout=10.0)
+sock.settimeout(None)
+hdr = sys.stdin.buffer.read(4)
+if len(hdr) < 4:
+    raise SystemExit(1)
+n = struct.unpack(">I", hdr)[0]
+buf = bytearray()
+while len(buf) < n:
+    chunk = sys.stdin.buffer.read(n - len(buf))
+    if not chunk:
+        raise SystemExit(1)
+    buf.extend(chunk)
+sock.sendall(hdr + bytes(buf))
+while True:
+    fhdr = bytearray()
+    while len(fhdr) < 4:
+        chunk = sock.recv(4 - len(fhdr))
+        if not chunk:
+            raise SystemExit(0)
+        fhdr.extend(chunk)
+    flen = struct.unpack(">I", fhdr)[0]
+    body = bytearray()
+    while len(body) < flen:
+        chunk = sock.recv(flen - len(body))
+        if not chunk:
+            raise SystemExit(0)
+        body.extend(chunk)
+    sys.stdout.buffer.write(bytes(fhdr) + bytes(body))
+    sys.stdout.buffer.flush()
+    if json.loads(bytes(body).decode("utf-8")).get("status") != "stdout":
+        break
+"""
+
+
+class _DockerExecSocket:
+    """Relays DaemonClient length-prefixed JSON over ``docker exec`` for network-disabled containers."""
+
+    def __init__(self, container, daemon_port: int, timeout: float):
+        cmd = ["python", "-u", "-c", _EXEC_RELAY_SCRIPT % int(daemon_port)]
+        exec_res = container.exec_run(cmd, stdin=True, socket=True, tty=False)
+        self._stream = exec_res.output
+        self._raw = getattr(self._stream, "_sock", self._stream)
+        self._raw.settimeout(timeout)
+        self._stdout_buf = bytearray()
+
+    def settimeout(self, timeout: float | None) -> None:
+        self._raw.settimeout(timeout)
+
+    def sendall(self, data: bytes) -> None:
+        self._raw.sendall(data)
+
+    def _recv_exact_raw(self, count: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < count:
+            chunk = self._raw.recv(count - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def recv(self, count: int) -> bytes:
+        while not self._stdout_buf:
+            hdr = self._recv_exact_raw(8)
+            if hdr is None:
+                return b""
+            stype, _, size = struct.unpack(">B3sI", hdr)
+            payload = self._recv_exact_raw(size)
+            if payload is None:
+                return b""
+            if stype == 1:
+                self._stdout_buf.extend(payload)
+        chunk = bytes(self._stdout_buf[:count])
+        del self._stdout_buf[:count]
+        return chunk
+
+    def close(self) -> None:
+        try:
+            self._stream.close()
+        except Exception:
+            pass
+
+
 class SandboxSession(DaemonClient):
     """One container bound to one user session."""
 
@@ -95,6 +179,11 @@ class SandboxSession(DaemonClient):
     def endpoint(self) -> tuple[str, int]:
         return _connect_host(), int(self.port or DAEMON_PORT)
 
+    def _open_socket(self, timeout: float):
+        if getattr(self, "_network_disabled", settings.SANDBOX_NETWORK_DISABLED) and self.container is not None:
+            return _DockerExecSocket(self.container, DAEMON_PORT, timeout=timeout)
+        return super()._open_socket(timeout)
+
     def start(self):
         """Creates the container and waits for the daemon to answer."""
         if self.container is not None:
@@ -102,18 +191,19 @@ class SandboxSession(DaemonClient):
 
         import docker.errors
 
-        self.port = find_free_port()
+        network_disabled = bool(settings.SANDBOX_NETWORK_DISABLED)
+        self._network_disabled = network_disabled
+        self.port = DAEMON_PORT if network_disabled else find_free_port()
         host_workspace = self._resolve_host_workspace()
 
         run_kwargs: dict = {
             "image": self.image_name,
             "command": "sleep infinity",
-            "ports": {f"{DAEMON_PORT}/tcp": (_bind_host(), self.port)},
             "volumes": {host_workspace: {"bind": "/workspace", "mode": "rw"}},
             "working_dir": "/workspace",
             "detach": True,
             "labels": {"wizard_managed": "true", "wizard_session": self.session_id},
-            "network_disabled": settings.SANDBOX_NETWORK_DISABLED,
+            "network_disabled": network_disabled,
             # Containment: generated code must not be able to starve the host or
             # gain privileges beyond what it starts with.
             "mem_limit": settings.SANDBOX_MEM_LIMIT,
@@ -121,6 +211,8 @@ class SandboxSession(DaemonClient):
             "security_opt": ["no-new-privileges:true"],
             "cap_drop": ["ALL"],
         }
+        if not network_disabled:
+            run_kwargs["ports"] = {f"{DAEMON_PORT}/tcp": (_bind_host(), self.port)}
         if settings.SANDBOX_CPU_QUOTA > 0:
             run_kwargs["cpu_quota"] = settings.SANDBOX_CPU_QUOTA
             run_kwargs["cpu_period"] = 100_000
@@ -153,7 +245,7 @@ class SandboxSession(DaemonClient):
             pid_file=PID_FILE,
             allow_pip=settings.SANDBOX_ALLOW_RUNTIME_PIP,
             workspace="/workspace",
-            bind_host="0.0.0.0",
+            bind_host="127.0.0.1" if network_disabled else "0.0.0.0",
             mem_bytes=0,
             auth_token=self._auth_token,
         )

@@ -542,6 +542,11 @@ class DaemonClient:
     def endpoint(self) -> tuple[str, int]:
         raise NotImplementedError
 
+    def _open_socket(self, timeout: float):
+        """Opens the byte stream to the runtime daemon."""
+        host, port = self.endpoint()
+        return socket.create_connection((host, port), timeout=timeout)
+
     @property
     def is_running(self) -> bool:
         raise NotImplementedError
@@ -569,8 +574,7 @@ class DaemonClient:
 
         timeout = settings.SANDBOX_EXEC_TIMEOUT if timeout is None else max(0.05, float(timeout))
         deadline = time.monotonic() + timeout
-        host, port = self.endpoint()
-        sock = socket.create_connection((host, port), timeout=timeout)
+        sock = self._open_socket(timeout)
         sock.settimeout(max(0.001, deadline - time.monotonic()))
         try:
             outbound = dict(payload)
