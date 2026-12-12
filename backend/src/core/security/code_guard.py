@@ -37,6 +37,11 @@ BANNED_MODULES = frozenset(
         "posix",
         "nt",
         "ctypes",
+        # `_ctypes` is the C half of ctypes (dlopen, CFuncPtr) and `cffi` is
+        # the other common FFI; either calls any libc function, raw syscalls
+        # included, as directly as `ctypes` does.
+        "_ctypes",
+        "cffi",
         "importlib",
         "imp",
         "pty",
@@ -81,6 +86,13 @@ BANNED_MODULES = frozenset(
         "socketserver",
     }
 )
+
+# Foreign-function interfaces reachable *through* an allowed package. A root
+# check on `numpy` cannot see `numpy.ctypeslib`, whose `ctypes` attribute is the
+# real module -- one hop from raw syscalls, which is how generated code would
+# step around both this guard and the sandbox's seccomp filter. Checked against
+# every dotted component of an import and against attribute names.
+FFI_NAMES = frozenset({"ctypes", "_ctypes", "ctypeslib", "cffi"})
 
 # Builtins that turn data into executable code or reach around the sandbox.
 BANNED_CALLS = frozenset(
@@ -296,17 +308,20 @@ class CodeGuard:
             return [
                 f"Import of restricted module '{alias.name}' is not permitted."
                 for alias in node.names
-                if alias.name.split(".")[0] in BANNED_MODULES
+                if alias.name.split(".")[0] in BANNED_MODULES or FFI_NAMES.intersection(alias.name.split("."))
             ], []
 
         if isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".")[0]
-            if root in BANNED_MODULES:
+            parts = (node.module or "").split(".")
+            if parts[0] in BANNED_MODULES or FFI_NAMES.intersection(parts):
                 return [f"Import from restricted module '{node.module}' is not permitted."], []
+            ffi = [alias.name for alias in node.names if alias.name in FFI_NAMES]
+            if ffi:
+                return [f"Import of restricted module '{node.module}.{ffi[0]}' is not permitted."], []
             return [], []
 
         if isinstance(node, ast.Attribute):
-            if node.attr in BANNED_ATTRIBUTES:
+            if node.attr in BANNED_ATTRIBUTES or node.attr in FFI_NAMES:
                 return [f"Access to restricted attribute '{node.attr}' is not permitted."], []
             return [], []
 

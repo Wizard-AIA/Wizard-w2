@@ -91,7 +91,13 @@ the spelling.
 `PR_SET_NO_NEW_PRIVS`, then Landlock (syscalls 444/445/446), ABI probed via
 `create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` and the
 handled-access set masked to what that ABI admits. Then a seccomp-bpf filter
-refusing `socket()` for `AF_INET`/`AF_INET6`/`AF_PACKET`/`AF_NETLINK`.
+refusing `socket()` for `AF_INET`/`AF_INET6`/`AF_PACKET`/`AF_NETLINK`, and
+refusing io_uring (`io_uring_setup`/`enter`/`register`) and, on x86_64, every
+x32-ABI syscall. Both are side doors around the `socket()` rule: io_uring's
+`IORING_OP_SOCKET` creates a socket inside the kernel without the syscall,
+and an x32 `socket()` arrives as `41 | 0x40000000` under the same AUDIT_ARCH.
+The program is built by `seccomp_network_program()` with named jump targets
+and checked instruction by instruction in `test_seccomp_network_filter.py`.
 `RLIMIT_NPROC` counts threads for the real UID, not just this runtime. Before
 spawning, the parent counts same-UID threads from `/proc` and requests a child
 ceiling of that baseline plus `SANDBOX_PIDS_LIMIT`; any hard-limit clamp is
