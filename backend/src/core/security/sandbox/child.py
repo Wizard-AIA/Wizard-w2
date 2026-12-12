@@ -184,48 +184,122 @@ def _apply_landlock(policy: dict) -> tuple[bool, str]:
     return True, f"Landlock ABI {abi}"
 
 
+#: AUDIT_ARCH values; the filter must refuse to run on anything it was not
+#: written for, or the syscall numbers below would mean something else.
+SECCOMP_AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7, "arm64": 0xC00000B7}
+SECCOMP_SOCKET_NR = {"x86_64": 41, "aarch64": 198, "arm64": 198}
+
+#: ``io_uring_setup``, ``io_uring_enter`` and ``io_uring_register`` share these
+#: numbers on both architectures. io_uring is refused outright because its
+#: IORING_OP_SOCKET / IORING_OP_CONNECT operations open and connect internet
+#: sockets *inside the kernel*, without ever making the ``socket()`` syscall a
+#: seccomp filter can see -- with the ring allowed, the socket rule below is
+#: decoration. Nothing in the analysis stack uses io_uring.
+SECCOMP_IO_URING_NRS = (425, 426, 427)
+
+#: On x86_64, syscall numbers with this bit set select the x32 ABI. They report
+#: the same AUDIT_ARCH as ordinary 64-bit calls, so the arch check does not stop
+#: them, and ``socket()`` arrives as ``41 | X32_SYSCALL_BIT`` -- not equal to 41.
+#: Any kernel built with x32 support would otherwise let that through.
+X32_SYSCALL_BIT = 0x40000000
+
+#: Address families refused by ``socket()``. AF_UNIX stays: it is local IPC.
+SECCOMP_DENIED_FAMILIES = (2, 10, 17, 16)  # AF_INET, AF_INET6, AF_PACKET, AF_NETLINK
+
+_BPF_LD_W_ABS = 0x20
+_BPF_JEQ_K = 0x15
+_BPF_JGE_K = 0x35
+_BPF_RET_K = 0x06
+SECCOMP_RET_KILL_THREAD = 0x00000000
+SECCOMP_RET_ALLOW = 0x7FFF0000
+SECCOMP_RET_ERRNO = 0x00050000
+_ENOSYS = 38
+_EAFNOSUPPORT = 97
+
+#: Offsets into ``struct seccomp_data``: nr, arch, then args[0] after the
+#: 8-byte instruction pointer. Only little-endian targets are listed above, so
+#: the low 32 bits of args[0] -- the ``int domain`` -- sit at offset 16.
+_SECCOMP_DATA_NR, _SECCOMP_DATA_ARCH, _SECCOMP_DATA_ARG0 = 0, 4, 16
+
+
+def _assemble(program: list[tuple]) -> list[tuple[int, int, int, int]]:
+    """Resolves named jump targets into the relative offsets BPF expects.
+
+    Each entry is ``(label, code, jt, jf, k)``. ``jt``/``jf`` are a label name
+    or ``None`` for "fall through". Hand-counted offsets are how this filter
+    once shipped with an off-by-one, so nothing below counts by hand.
+    """
+    where = {entry[0]: index for index, entry in enumerate(program) if entry[0]}
+    assembled = []
+    for index, (_label, code, jt, jf, k) in enumerate(program):
+        offsets = []
+        for target in (jt, jf):
+            if target is None:
+                offsets.append(0)
+                continue
+            offset = where[target] - (index + 1)
+            if not 0 <= offset <= 255:
+                raise ValueError(f"jump to {target!r} from {index} is out of range")
+            offsets.append(offset)
+        assembled.append((code, offsets[0], offsets[1], k))
+    return assembled
+
+
+def seccomp_network_program(machine: str) -> list[tuple[int, int, int, int]] | None:
+    """The network filter for ``machine`` as ``(code, jt, jf, k)`` tuples.
+
+    Pure data so it can be checked without installing it: the tests run it
+    through a small BPF interpreter. Returns ``None`` for an architecture this
+    filter was not written for.
+    """
+    arch = SECCOMP_AUDIT_ARCH.get(machine)
+    socket_nr = SECCOMP_SOCKET_NR.get(machine)
+    if arch is None or socket_nr is None:
+        return None
+
+    program: list[tuple] = [
+        (None, _BPF_LD_W_ABS, None, None, _SECCOMP_DATA_ARCH),
+        (None, _BPF_JEQ_K, "load_nr", "kill", arch),
+        ("kill", _BPF_RET_K, None, None, SECCOMP_RET_KILL_THREAD),
+        ("load_nr", _BPF_LD_W_ABS, None, None, _SECCOMP_DATA_NR),
+    ]
+    if machine == "x86_64":
+        program.append((None, _BPF_JGE_K, "enosys", None, X32_SYSCALL_BIT))
+    program.extend((None, _BPF_JEQ_K, "enosys", None, nr) for nr in SECCOMP_IO_URING_NRS)
+    program.append((None, _BPF_JEQ_K, None, "allow", socket_nr))
+    program.append((None, _BPF_LD_W_ABS, None, None, _SECCOMP_DATA_ARG0))
+    *head, last = SECCOMP_DENIED_FAMILIES
+    program.extend((None, _BPF_JEQ_K, "eafnosupport", None, family) for family in head)
+    program.append((None, _BPF_JEQ_K, "eafnosupport", "allow", last))
+    program.extend(
+        [
+            ("eafnosupport", _BPF_RET_K, None, None, SECCOMP_RET_ERRNO | _EAFNOSUPPORT),
+            ("enosys", _BPF_RET_K, None, None, SECCOMP_RET_ERRNO | _ENOSYS),
+            ("allow", _BPF_RET_K, None, None, SECCOMP_RET_ALLOW),
+        ]
+    )
+    return _assemble(program)
+
+
 def _seccomp_deny_inet() -> tuple[bool, str]:
-    """Refuses ``socket()`` for the internet families, keeping AF_UNIX.
+    """Refuses internet sockets, keeping AF_UNIX.
 
     A BPF filter cannot dereference a pointer, but ``socket()``'s domain is a
     scalar argument, so this is one of the few network policies seccomp can
-    express exactly. Everything else is allowed through, because this is a
+    express exactly. The two side doors around that rule -- io_uring, which
+    creates sockets without the syscall, and the x32 ABI, which renumbers it --
+    are closed as well. Everything else is allowed through, because this is a
     network boundary and not an attempt at a syscall allowlist.
     """
     if not sys.platform.startswith("linux"):
         return False, "seccomp is Linux-only"
 
     machine = os.uname().machine
-    # AUDIT_ARCH values; the filter must refuse to run on anything it was not
-    # written for, or the syscall numbers below would mean something else.
-    arch = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7, "arm64": 0xC00000B7}.get(machine)
-    socket_nr = {"x86_64": 41, "aarch64": 198, "arm64": 198}.get(machine)
-    if arch is None or socket_nr is None:
+    program = seccomp_network_program(machine)
+    if program is None:
         return False, f"no seccomp filter for {machine}"
 
-    ld, jeq, jmp, ret = 0x20, 0x15, 0x05, 0x06
-    kill_arch, allow, errno_eafnosupport = 0x00000000, 0x7FFF0000, 0x00050000 | 97
-
-    af_inet, af_inet6, af_packet, af_netlink = 2, 10, 17, 16
-
-    program = [
-        _SockFilter(ld | 0x00, 0, 0, 4),  # A = arch
-        _SockFilter(jeq | 0x05, 1, 0, arch),
-        _SockFilter(ret, 0, 0, kill_arch),
-        _SockFilter(ld | 0x00, 0, 0, 0),  # A = nr
-        _SockFilter(jeq | 0x05, 0, 6, socket_nr),
-        _SockFilter(ld | 0x00, 0, 0, 16),  # A = args[0], the domain
-        _SockFilter(jeq | 0x05, 3, 0, af_inet),
-        _SockFilter(jeq | 0x05, 2, 0, af_inet6),
-        _SockFilter(jeq | 0x05, 1, 0, af_packet),
-        _SockFilter(jeq | 0x05, 0, 1, af_netlink),
-        _SockFilter(ret, 0, 0, errno_eafnosupport),
-        _SockFilter(ret, 0, 0, allow),
-    ]
-    # `jmp` is unused above; every branch either falls through or returns.
-    del jmp
-
-    buffer = (_SockFilter * len(program))(*program)
+    buffer = (_SockFilter * len(program))(*(_SockFilter(*instruction) for instruction in program))
     fprog = _SockFprog(len=len(program), filter=buffer)
 
     libc = _libc()
@@ -233,7 +307,7 @@ def _seccomp_deny_inet() -> tuple[bool, str]:
         return False, "PR_SET_NO_NEW_PRIVS was refused"
     if libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(fprog), 0, 0) != 0:
         return False, f"PR_SET_SECCOMP was refused (errno {ctypes.get_errno()})"
-    return True, "seccomp denies AF_INET/AF_INET6"
+    return True, "seccomp denies AF_INET/AF_INET6 sockets and io_uring"
 
 
 # --------------------------------------------------------------------------- #
@@ -434,4 +508,4 @@ def seal_network(policy: dict) -> dict:
     }
 
 
-__all__ = ["apply_policy", "landlock_abi", "seal_network"]
+__all__ = ["apply_policy", "landlock_abi", "seal_network", "seccomp_network_program"]
