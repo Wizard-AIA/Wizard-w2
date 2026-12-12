@@ -5,7 +5,9 @@ Regression: after ``np.ctypeslib`` was refused as an attribute,
 reflection calls did not include the FFI names. ``operator.attrgetter`` and
 ``operator.methodcaller`` were not checked at all, so a dotted string such as
 ``attrgetter('__class__.__bases__')`` walked to interpreter internals that
-``getattr`` already refuses.
+``getattr`` already refuses. And because these checks key on the callee's
+name, a renamed helper (``from operator import attrgetter as ag``,
+``g = getattr``) skipped them entirely.
 """
 
 from __future__ import annotations
@@ -34,6 +36,14 @@ from src.core.security.code_guard import CodeGuard
         "import operator\nname = 'ctypes'\nf = operator.attrgetter(name)",
         "import operator\nnames = ['ctypes']\nf = operator.attrgetter(*names)",
         "import operator\nf = operator.methodcaller(**{'name': 'x'})",
+        # renamed or indirect helpers skip the name-keyed checks above
+        "from operator import attrgetter as ag\nb = ag('__self__.__dict__')(print)",
+        "from operator import methodcaller as mc\nmc('system', 'id')",
+        "import operator\nag = operator.attrgetter\nag('__self__')(print)",
+        "import operator\nhelpers = [operator.attrgetter]",
+        "g = getattr\ng(print, '__self__')",
+        "import functools\nf = functools.partial(getattr, print)\nf('__self__')",
+        "pick = lambda: getattr\npick()(print, '__self__')",
     ],
 )
 def test_literal_reflection_to_restricted_names_is_refused(code: str) -> None:
@@ -50,6 +60,8 @@ def test_literal_reflection_to_restricted_names_is_refused(code: str) -> None:
         "import operator\ntop = operator.methodcaller('head', 5)",
         "import operator\nget = operator.itemgetter('revenue')",
         "import operator\nf = operator.methodcaller('fillna', '__missing__')",
+        "import operator as op\ncols = op.attrgetter('columns')",
+        "from operator import attrgetter\nrows = attrgetter('shape')",
     ],
 )
 def test_ordinary_attribute_access_is_allowed(code: str) -> None:
