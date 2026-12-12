@@ -131,6 +131,12 @@ BANNED_NAMES = frozenset(
 # out of fragments that individually look harmless.
 REFLECTION_CALLS = frozenset({"getattr", "setattr", "delattr", "hasattr"})
 
+# `operator.attrgetter('a.b')` and `operator.methodcaller('m')` are reflection by
+# another name: they take a (dotted) attribute name as a string and reach it on
+# whatever object they are later applied to. Each dotted component is held to
+# the same rule as a literal `getattr()` name.
+ATTRIBUTE_PATH_CALLS = frozenset({"attrgetter", "methodcaller"})
+
 # Attribute names used to walk from a harmless object to the interpreter internals.
 BANNED_ATTRIBUTES = frozenset(
     {
@@ -252,6 +258,21 @@ def _is_path_allowed(raw_path: str, roots: tuple[str, ...] = ALLOWED_PATH_ROOTS)
     )
 
 
+def _is_restricted_attribute(attribute: str) -> bool:
+    """True when a literal attribute name may not be reached by reflection."""
+    return (
+        attribute in BANNED_ATTRIBUTES
+        or attribute in BANNED_CALLS
+        # Same FFI names the Attribute check refuses: a literal
+        # `getattr(np, 'ctypeslib')` reaches them just as well.
+        or attribute in FFI_NAMES
+        # Reaching *any* dunder by reflection is never legitimate analysis
+        # code, and enumerating them individually would always lag behind the
+        # next interpreter internal someone finds.
+        or (attribute.startswith("__") and attribute.endswith("__"))
+    )
+
+
 class CodeGuard:
     """Scans generated Python and decides whether it is safe to execute."""
 
@@ -365,15 +386,23 @@ class CodeGuard:
                 attribute = node.args[1]
                 if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
                     violations.append(f"'{name}()' with a computed attribute name is not permitted.")
-                elif (
-                    attribute.value in BANNED_ATTRIBUTES
-                    or attribute.value in BANNED_CALLS
-                    # Reaching *any* dunder by reflection is never legitimate
-                    # analysis code, and enumerating them individually would always
-                    # lag behind the next interpreter internal someone finds.
-                    or (attribute.value.startswith("__") and attribute.value.endswith("__"))
-                ):
+                elif _is_restricted_attribute(attribute.value):
                     violations.append(f"'{name}()' cannot be used to reach '{attribute.value}'.")
+
+        if name in ATTRIBUTE_PATH_CALLS:
+            if any(isinstance(arg, ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):
+                violations.append(f"'{name}()' with unpacked arguments is not permitted.")
+            else:
+                # attrgetter takes any number of dotted paths; methodcaller only
+                # names a method first and passes the rest on as call arguments.
+                targets = node.args if name == "attrgetter" else node.args[:1]
+                for target in targets:
+                    if not (isinstance(target, ast.Constant) and isinstance(target.value, str)):
+                        violations.append(f"'{name}()' with a computed attribute name is not permitted.")
+                        break
+                    if any(_is_restricted_attribute(part) for part in target.value.split(".")):
+                        violations.append(f"'{name}()' cannot be used to reach '{target.value}'.")
+                        break
 
         # Path arguments: a literal string, an f-string built only from
         # constants, or a `+` concatenation of such can be evaluated statically
