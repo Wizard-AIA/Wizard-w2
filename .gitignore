@@ -84,8 +84,6 @@ cli/gremlins-report.txt
 logs/
 results/
 data/
-# The seeded held-out benchmark fixture is committed.
-!benchmarks/heldout/data/
 # `data/` is also a route: without this the Data page cannot be committed.
 !frontend/app/data/
 *.log
@@ -104,3 +102,8 @@ frontend/tsconfig.tsbuildinfo
 
 # npx skills lock file (local skill install state, not shared)
 skills-lock.json
+
+# Local agent instruction files: kept on the maintainer's machine, not published.
+AGENTS.md
+CLAUDE.md
+GEMINI.md

@@ -12,7 +12,7 @@
 ruff==0.17.6
 pytest-cov==7.1.0
 
-# Mutation testing for the whole backend -- see docs/analysis/mutation-testing.md. Not
+# Mutation testing for the whole backend. Not
 # installed by ci.yml's lint+test job (that runs on every push/PR; a mutation pass over the
 # whole backend is scheduled/on-demand instead -- see mutation-testing.yml); listed here so
 # its version is pinned the same way the rest of this file's tools are. mutmut was tried

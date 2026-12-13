@@ -1,8 +1,6 @@
 # Skills
 
-> Deep reference for the Wizard w2 skill system. The concise rules live in
-> [`backend/CLAUDE.md`](../backend/CLAUDE.md); this file explains the full
-> design.
+> Deep reference for the Wizard w2 skill system..
 
 ---
 

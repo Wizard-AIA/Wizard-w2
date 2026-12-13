@@ -371,7 +371,7 @@ Report vulnerabilities privately — see [SECURITY.md](https://github.com/Wizard
 <summary><h2>Contributing & Development</h2></summary>
 
 The full developer repository — tests, benchmarks, CI pipelines, and architecture docs — is this same repo:
-**[Wizard-AIA/Wizard-w2](https://github.com/Wizard-AIA/Wizard-w2)**. See [CONTRIBUTING.md](https://github.com/Wizard-AIA/Wizard-w2/blob/master/CONTRIBUTING.md) for the full workflow and [CLAUDE.md](https://github.com/Wizard-AIA/Wizard-w2/blob/master/CLAUDE.md) for an architecture tour.
+**[Wizard-AIA/Wizard-w2](https://github.com/Wizard-AIA/Wizard-w2)**. See [CONTRIBUTING.md](https://github.com/Wizard-AIA/Wizard-w2/blob/master/CONTRIBUTING.md) for the full workflow and [docs/architecture.md](https://github.com/Wizard-AIA/Wizard-w2/blob/master/docs/architecture.md) for an architecture tour.
 
 ### How it works
 

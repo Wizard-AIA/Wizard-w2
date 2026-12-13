@@ -91,11 +91,10 @@ jobs:
         # mutates lines the test suite actually covers, so this stays a few
         # seconds even though whole-module coverage is low -- process-
         # supervision code paths (start/stop/supervise) need a real child
-        # process to exercise and are intentionally not unit-tested (see
-        # cli/CLAUDE.md). A threshold gate now would fail on that gap, not on
-        # a regression, which is exactly the premature-gate mistake
-        # docs/analysis/mutation-testing.md calls out for the backend's own
-        # cosmic-ray setup.
+        # process to exercise and are intentionally not unit-tested. A
+        # threshold gate now would fail on that gap, not on a regression:
+        # the premature-gate mistake the backend's own mutation testing
+        # already made.
         #
         # GOTOOLCHAIN=auto: gremlins v0.6.0 has its own minimum Go version, which
         # can differ from this module's go.mod (the actual build/compat target

@@ -1,6 +1,6 @@
 """Phase 2.4 — AST guard coverage, including the classes the original report never tested.
 
-Per docs/benchmark-report-remediation-plan.md Phase 0.10: the original report's §9 tested
+Per the benchmark remediation plan Phase 0.10: the original report's §9 tested
 three positive controls (banned import, literal system path, `eval`) and called that "zero
 false negatives." It never exercised the hard classes CodeGuard.scan() actually exists to
 catch: computed/dunder attribute reflection, a bare `__builtins__` reference, and drive-letter

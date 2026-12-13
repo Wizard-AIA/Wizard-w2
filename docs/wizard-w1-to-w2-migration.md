@@ -1,6 +1,6 @@
 # Migrating from Wizard w1 to w2
 
-Wizard w2 is the evolution described in [`wizard-evolution-spec.md`](wizard-evolution-spec.md):
+Wizard w2 is a rework of w1 with these changes:
 cloud model providers alongside local ones under an explicit data mode, a
 permission profile independent of investigation depth, host-primary execution
 with OS-native sandboxing (Docker becomes opt-in), real database/warehouse
@@ -65,7 +65,7 @@ only on whether Docker is installed.
 
 Milestone 1 introduced a local, unencrypted config directory (OS access
 control is the guarantee, the same one `~/.aws/credentials` relies on — see
-`CLAUDE.md`'s Credentials section for the reasoning, including why OS
+[security.md](security.md)'s credential storage section for the reasoning, including why OS
 keychain integration was considered and not taken):
 
 | Platform | Location |
@@ -102,7 +102,5 @@ actually use what changed:
 
 ## See also
 
-- [`CLAUDE.md`](../CLAUDE.md) — full architecture reference, updated through
-  Milestone 10.
-- [`wizard-evolution-spec.md`](wizard-evolution-spec.md) — the milestone-by-
-  milestone plan this upgrade implements.
+- [`architecture.md`](architecture.md) — the architecture map and index.
+- [`security.md`](security.md) — data modes, permissions and credential storage.

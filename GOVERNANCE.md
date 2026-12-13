@@ -10,9 +10,8 @@ made today, and the path to something less centralized as the project grows.
   made by whoever's reviewing the PR, following [CONTRIBUTING.md](CONTRIBUTING.md).
 - Architectural decisions (anything touching the orchestrator loop, the
   execution/sandboxing boundary, the permission model, or data-mode
-  enforcement) are made by the lead maintainer. `docs/wizard-evolution-spec.md`
-  and `CLAUDE.md` are the record of *why*, not just *what* — a design that
-  contradicts them needs the reasoning updated too, not just the code.
+  enforcement) are made by the lead maintainer. The documents under [`docs/`](docs/) are the record of *why*, not just
+  *what* — a design that contradicts them needs the reasoning updated too, not just the code.
 - Disagreements are resolved by discussion on the issue or PR first. If that
   doesn't converge, the lead maintainer makes the call and states the
   reasoning in the thread, so it's on the record for next time.

@@ -6,7 +6,7 @@ and Windows. It replaces the manual `uvicorn` + `pnpm dev`/`start` dance
 (and `docker compose up`, which stays available and opt-in per Milestone 3)
 with `wizard init && wizard start`.
 
-See the root [`CLAUDE.md`](../CLAUDE.md) for how this fits into the rest of
+See [`docs/architecture.md`](../docs/architecture.md) for how this fits into the rest of
 the architecture. This file is build instructions and a subcommand
 reference.
 

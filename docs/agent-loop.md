@@ -1,7 +1,6 @@
 # Agent Loop & Orchestration
 
 > Deep reference for the Wizard w2 agentic loop, orchestration, subagents, and trust layer.
-> Concise rules live in [`backend/CLAUDE.md`](../backend/CLAUDE.md).
 
 ---
 

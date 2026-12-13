@@ -1,6 +1,6 @@
 """Phase 1.1 content-based grading.
 
-Per docs/benchmark-methodology-spec.md and the plan's Phase -1.1: the original
+Per the benchmark methodology spec and the plan's Phase -1.1: the original
 harness graded `one_shot_success` from a field it wrote independently of the
 answer text it was holding, which is how six of nine local-mode "successes" were
 actually KeyErrors narrated in prose. This module grades from the answer content
@@ -9,7 +9,7 @@ itself against reference_answers.py, and never from a self-reported status.
 Reuses grounding.py's own number-matching logic (`_matches`, rounding-precision
 tolerance, magnitude words) rather than reimplementing a second, possibly
 diverging notion of "close enough" -- the same reasoning
-benchmark-report-remediation-plan.md 1.3 already relies on.
+the benchmark remediation plan 1.3 already relies on.
 """
 
 from __future__ import annotations

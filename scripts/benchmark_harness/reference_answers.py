@@ -2,7 +2,7 @@
 
 Computed independently against the real `workspace/dataset.csv` (307 rows x 16
 columns) and `workspace/housing.csv` (5 rows) with plain pandas -- no LLM call.
-See docs/benchmark-methodology-spec.md 1.1 for the full narrative, including why
+See the benchmark methodology spec 1.1 for the full narrative, including why
 A1 and C1's "correct" answers are not what the original report assumed
 (`ethnicgroup` is 100% null in the real data).
 

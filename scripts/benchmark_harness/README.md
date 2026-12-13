@@ -1,7 +1,7 @@
 # Benchmark harness (Phase 2 / Phase 3)
 
-Built per [docs/benchmark-methodology-spec.md](../../docs/benchmark-methodology-spec.md) and
-[docs/benchmark-report-remediation-plan.md](../../docs/benchmark-report-remediation-plan.md).
+Built per the benchmark methodology spec and
+the benchmark remediation plan.
 
 ## What ran already (no live model inference needed)
 

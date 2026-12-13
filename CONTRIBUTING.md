@@ -6,7 +6,7 @@ Thanks for considering a contribution. This guide covers what you need to know t
 
 ## Architecture in one minute
 
-Wizard is a **local-first** agent. Read [CLAUDE.md](./CLAUDE.md) for the full tour; the short version:
+Wizard is a **local-first** agent. Read [docs/architecture.md](docs/architecture.md) for the full tour; the short version:
 
 1. **Manager model** — reasons about the request and produces a plan, then writes the final answer from the real execution output.
 2. **Worker model** — turns the plan into Python. Nothing else.

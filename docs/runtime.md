@@ -2,7 +2,6 @@
 
 > Deep reference for Wizard w2 execution backends, the daemon protocol, sessions,
 > configuration derivation, persistence, context budgeting, and testing architecture.
-> Concise rules live in [`backend/CLAUDE.md`](../backend/CLAUDE.md).
 
 ---
 

@@ -4,7 +4,7 @@ inference, so it is built here but deliberately NOT executed in this session
 (see the project's standing "no live model workloads in-session" constraint).
 Run it yourself once your providers (Ollama / cloud gateway) are up.
 
-Implements every rule from docs/benchmark-methodology-spec.md:
+Implements every rule from the benchmark methodology spec:
   1.1 grades success from the answer/execution content (grading.py), never from
       a field the harness writes about itself -- the exact defect that produced
       the original report's false "13/13, 100%".
@@ -28,7 +28,7 @@ Usage:
 Requires the backend's own dependencies (pandas, the FastAPI app's `src` package)
 to already be importable -- run from an environment where
 `uv pip install --system -r requirements.txt -r requirements-local.txt` has been
-done, exactly as CLAUDE.md's own "Without Docker" section describes.
+done, the same install the backend needs without Docker.
 """
 
 from __future__ import annotations

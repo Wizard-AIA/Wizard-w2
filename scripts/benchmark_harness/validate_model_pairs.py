@@ -2,7 +2,7 @@
 real memory planner (`estimate_footprint` / `plan_resident_set`'s own arithmetic),
 instead of asserting they fit.
 
-Per docs/benchmark-report-remediation-plan.md 3.1: two 7B models want ~14GB
+Per the benchmark remediation plan 3.1: two 7B models want ~14GB
 against `MODEL_MEMORY_FRACTION` of system RAM -- the report may be recommending
 pairs that land in swap on the very machines it recommends them for. This script
 doesn't call `plan_resident_set` directly, because that function reads THIS
@@ -77,7 +77,7 @@ def evaluate(entry: dict) -> dict:
 
     manager_fp = estimate_footprint(manager_name, 0, manager_params, entry["num_ctx"])
     worker_fp = estimate_footprint(worker_name, 0, worker_params, entry["num_ctx"])
-    # Same model in both roles collapses to one footprint (per CLAUDE.md's own
+    # Same model in both roles collapses to one footprint (per the project's own
     # rule) -- none of these five pairs hit that case, but the check costs nothing.
     footprints = {manager_name: manager_fp, worker_name: worker_fp}
     required_bytes = sum(fp.total_bytes for fp in footprints.values())

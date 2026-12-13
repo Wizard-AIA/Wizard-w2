@@ -92,8 +92,7 @@ while IFS= read -r entry; do
   fi
 done < "$REPO_ROOT/.distignore"
 
-# Tracked symlinks (AGENTS.md and GEMINI.md point at CLAUDE.md) dangle once
-# CLAUDE.md is excluded above. The installers and `wizard update` refuse any
+# A tracked symlink can dangle once the paths above are excluded. The installers and `wizard update` refuse any
 # archive that contains a link, so none may reach the zip.
 find "$BASE_STAGE" -type l -delete
 

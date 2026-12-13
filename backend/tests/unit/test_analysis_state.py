@@ -42,9 +42,7 @@ def test_objective_defaults_to_no_type_and_no_ambiguity() -> None:
 
 
 def test_unrecognised_analytical_type_is_dropped_not_guessed() -> None:
-    """An unknown type is never coerced into a plausible-looking default -- see
-    docs/analysis/state-model.md's serialisation rule.
-    """
+    """An unknown type is never coerced into a plausible-looking default."""
     restored = AnalyticalObjective.from_dict({"question": "x", "analytical_type": "clairvoyant"})
 
     assert restored.analytical_type is None

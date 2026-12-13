@@ -1,6 +1,6 @@
 """Phase 3.2 -- generate the report's §12 tuning cheatsheet FROM config.py,
 instead of hand-typing settings from memory (which is how the original report
-ended up with five invented names -- see docs/benchmark-report-remediation-plan.md
+ended up with five invented names -- see the benchmark remediation plan
 Phase 0.1).
 
 Every row's field name is checked with `hasattr(settings, name)` before being

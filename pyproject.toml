@@ -67,6 +67,5 @@ exclude_lines = [
     "if __name__ == .__main__.:",
 ]
 
-# Mutation testing config is cosmic-ray.toml at the repo root, not here -- cosmic-ray reads
-# its own [cosmic-ray] TOML file rather than a [tool.*] table. See
-# docs/analysis/mutation-testing.md.
+# Mutation testing is configured per run by cosmic-ray itself (its own TOML file, not a
+# [tool.*] table), so nothing for it lives here.

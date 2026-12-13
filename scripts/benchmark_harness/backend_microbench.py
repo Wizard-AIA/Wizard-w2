@@ -1,6 +1,6 @@
 """Phase 2.3 / 1.6 / 1.7 — controlled cold/warm execution-backend microbenchmark.
 
-Per docs/benchmark-methodology-spec.md 1.6: the original report's Docker (0.418s)
+Per the benchmark methodology spec 1.6: the original report's Docker (0.418s)
 vs Host (5.333s) numbers are not a like-for-like comparison -- image state, daemon
 warmth, and interpreter/pandas import were not controlled. This script measures
 cold spawn, warm spawn (reuse), cold exec, warm exec, and teardown separately for

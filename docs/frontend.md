@@ -2,7 +2,6 @@
 
 > Deep reference for the Wizard w2 Next.js frontend, state management, WebSocket lifecycle,
 > and design system.
-> Concise rules live in [`frontend/CLAUDE.md`](../frontend/CLAUDE.md).
 
 ---
 

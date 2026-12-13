@@ -23,12 +23,3 @@ Welcome to the technical documentation for **Wizard w2**, a local-first autonomo
 
 ### Frontend Application
 - [`docs/frontend.md`](frontend.md) — Next.js 16 / React 19 route architecture, WebSocket lifecycle under StrictMode, trust layer rendering, live state store subscriptions, and design system tokens.
-
----
-
-## Agent Instruction Files
-
-- [`CLAUDE.md`](../CLAUDE.md) — Global project guidelines & stack commands.
-- [`backend/CLAUDE.md`](../backend/CLAUDE.md) — Backend-specific execution, testing, and security invariants.
-- [`frontend/CLAUDE.md`](../frontend/CLAUDE.md) — Frontend-specific routing, React state, and design system rules.
-- [`cli/CLAUDE.md`](../cli/CLAUDE.md) — CLI daemon background supervision and cross-compilation rules.

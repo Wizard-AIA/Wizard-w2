@@ -1,8 +1,6 @@
 # Sandbox & Isolation
 
-> Deep reference for the Wizard w2 sandbox and isolation layers. The concise
-> rules live in [`backend/CLAUDE.md`](../backend/CLAUDE.md); this file
-> explains the full enforcement model.
+> Deep reference for the Wizard w2 sandbox and isolation layers..
 
 ---
 

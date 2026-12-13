@@ -2,7 +2,6 @@
 
 > Deep reference for the Wizard w2 security architecture, data modes, permission profiles,
 > redaction, and credential storage.
-> Concise rules live in [`backend/CLAUDE.md`](../backend/CLAUDE.md).
 
 ---
 
