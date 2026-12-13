@@ -301,3 +301,66 @@ def test_placeholder_stream_scrubs_unknown_tokens_across_chunks() -> None:
 
     assert rendered == "Leader Alpha Corp earned n/a today."
     assert stream.unknown == {"<value_99>"}
+
+
+# Execution output is capped at 20 000 characters before it is scanned, but a regex that
+# is quadratic inside that cap still stalls a turn for seconds (a program that prints
+# blank lines and then raises took 4.8 s). Each pattern below once did that, or was
+# reported as able to.
+_ADVERSARIAL = {
+    "_EXCEPTION": ["\n" * 20_000, "  \n" * 6_666, "\r\n" * 10_000, " " * 20_000, "a." * 10_000],
+    "_ROW_SERIES": ["Name:" + " " * 20_000, "Name:" * 4_000, "Name:" + "\n \n" * 6_666],
+    "_NUMBER": ["9" * 20_000 + "a", "1,234," * 3_300 + "x", "9 " * 10_000 + "a", "-9" * 10_000],
+    "_BAD_CALL": ["f() missing 1 required positional argument: " + "a " * 10_000 + "!", "a." * 10_000],
+}
+
+
+@pytest.mark.parametrize(("name", "text"), [(n, t) for n, texts in _ADVERSARIAL.items() for t in texts])
+def test_no_output_pattern_is_slow_on_hostile_text(name: str, text: str) -> None:
+    import src.core.execution_output as module
+
+    pattern = getattr(module, name)
+    scan = {
+        "_EXCEPTION": pattern.findall,
+        "_NUMBER": pattern.findall,
+        "_ROW_SERIES": pattern.search,
+        "_BAD_CALL": pattern.match,
+    }
+    started = time.perf_counter()
+    scan[name](text)
+    assert time.perf_counter() - started < 0.4, (
+        f"{name} took {time.perf_counter() - started:.2f}s on {len(text)} characters"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Name: Alice, dtype: object", True),
+        ("Name: , dtype: object", True),
+        ("Name:\n  Alice, Length: 3, dtype: object", True),
+        ("Name: Alice dtype: object", False),
+        ("Name:", False),
+    ],
+)
+def test_row_series_still_recognises_a_pandas_series_footer(text: str, expected: bool) -> None:
+    from src.core.execution_output import _ROW_SERIES
+
+    assert bool(_ROW_SERIES.search(text)) is expected
+
+
+def test_exception_pattern_still_finds_an_error_after_blank_lines_and_a_carriage_return() -> None:
+    from src.core.execution_output import _EXCEPTION
+
+    assert _EXCEPTION.findall("\n\n\r  ValueError: bad value\n") == [("ValueError", "bad value")]
+    assert _EXCEPTION.findall("x\n    pandas.errors.ParserError: Expected 2 fields") == [
+        ("ParserError", "Expected 2 fields")
+    ]
+
+
+def test_number_pattern_keeps_its_thousands_and_decimal_rules() -> None:
+    from src.core.execution_output import _NUMBER
+
+    assert _NUMBER.findall("1,234,567 and 12.50 and -3") == ["1,234,567", "12.50", "-3"]
+    assert _NUMBER.findall("1,234,5678 then 42.") == ["1,234", "5678"]  # the pre-rewrite result, kept
+    assert _NUMBER.findall("v1.2 abc123 7x") == []

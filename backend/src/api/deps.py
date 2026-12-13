@@ -25,6 +25,9 @@ from src.core.session import Session, session_manager
 from src.utils.logging import logger
 
 
+# Re-exported for the routes and tests that take their turn locks from here.
+__all__ = ["release_turn_lock", "session_busy", "session_locks", "turn_lock"]
+
 SESSION_HEADER = "X-Session-Id"
 SESSION_TOKEN_HEADER = "X-Session-Token"
 

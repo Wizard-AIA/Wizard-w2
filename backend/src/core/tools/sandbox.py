@@ -151,6 +151,7 @@ class _DockerExecSocket:
         try:
             self._stream.close()
         except Exception:
+            # Closing an already-broken stream can fail; there is nothing left to release.
             pass
 
 
@@ -420,7 +421,7 @@ class SandboxPool:
         sibling -- imported locally to avoid a import cycle with `runtime`,
         which imports this pool lazily for the same reason.
         """
-        from src.core.tools.runtime import resolve_workspace_dir
+        from src.core.tools.workspaces import resolve_workspace_dir
 
         return resolve_workspace_dir(session_id)
 

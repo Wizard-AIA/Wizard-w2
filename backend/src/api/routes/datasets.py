@@ -43,7 +43,7 @@ from src.core.ingest.loader import (
     json_safe_records,
     make_temp_path,
 )
-from src.core.llm.request_keys import session_key_scope
+from src.core.llm.session_keys import session_key_scope
 from src.core.session import Session
 from src.core.tools.schema_registry import SchemaRegistry
 from src.providers import is_remote_destination, label_for

@@ -22,8 +22,9 @@ plan on an Ollama reasoning model and generate code on an LM Studio one.
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import hmac
 import re
+import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -36,7 +37,7 @@ from src.core.data_mode import check_provider
 from src.core.llm.adapters import adapter_for
 from src.core.llm.generation import GenerationConfig
 from src.core.llm.resources import LOCAL_PROVIDERS, ResidentPlan, plan_for_models
-from src.core.llm.router import TaskTier
+from src.core.llm.tiers import TaskTier
 from src.core.llm.usage import extract_usage, usage_ledger
 from src.providers import describe
 from src.utils.logging import logger
@@ -48,6 +49,23 @@ class LLMRole(StrEnum):
     MANAGER = "manager"  # planning, critique, replanning
     WORKER = "worker"  # code generation
     VISION = "vision"  # plot description
+
+
+#: Keys the digest below, fresh each run: a client-cache key only has to tell two API keys
+#: apart inside this process, and never needs to match a digest taken anywhere else.
+_FINGERPRINT_SALT = secrets.token_bytes(32)
+
+
+def _key_fingerprint(api_key: str) -> str:
+    """A short label for an API key, safe to keep in a cache key and in a log line.
+
+    This is an identifier, not credential storage: the key is never stored or
+    verified from it. A keyed digest (rather than a bare hash of the key) means the
+    label cannot be matched against a table of hashed keys.
+    """
+    if not api_key:
+        return ""
+    return hmac.new(_FINGERPRINT_SALT, api_key.encode("utf-8"), "sha256").hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -77,7 +95,7 @@ class ModelSpec:
     keep_alive: str = ""
 
     def cache_key(self) -> tuple:
-        key_digest = hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()[:16] if self.api_key else ""
+        key_digest = _key_fingerprint(self.api_key)
         return (
             self.provider,
             self.base_url,

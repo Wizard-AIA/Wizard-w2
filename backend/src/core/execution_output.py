@@ -58,14 +58,20 @@ _PLACEHOLDER = re.compile(r"<value_(\d+)>", re.IGNORECASE)
 #: The longest a placeholder gets, so a stream holds back no more than this.
 _PLACEHOLDER_LENGTH = len("<value_999999>")
 _EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
-_NUMBER = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.])")
+# The digit runs are atomic: giving a digit back would leave a digit next, which the
+# closing lookahead always rejects, so backtracking cannot change a result, only cost time.
+_NUMBER = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|(?>\d+))(?>\.\d+)?(?![\w.])")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
 _SPLIT = re.compile(r"\s{2,}|[\t|\[\]{}()=;]|,\s|:\s")
-_ROW_SERIES = re.compile(r"\bName:\s*[^,\n]+,\s*(?:Length:\s*\d+,\s*)?dtype:\s*object")
+# ``\s*`` ahead of ``[^,\n]+`` let both claim the same blanks (quadratic on a run of them);
+# the only blanks worth skipping between the colon and the name are ones that end in a newline.
+_ROW_SERIES = re.compile(r"\bName:(?:\s*\n)?[^,\n]+,\s*(?:Length:\s*\d+,\s*)?dtype:\s*object")
 #: ``describe()`` rows and labelled statistics are summaries even when a
 #: statistic happens to equal a cell.
 _STATISTIC = re.compile(r"^\s*(count|unique|top|freq|mean|std|min|max|25%|50%|75%|median|sum|total)\b", re.IGNORECASE)
-_EXCEPTION = re.compile(r"^\s*(?:[\w.]+\.)?(\w*(?:Error|Exception|Warning|Interrupt))\b:?\s*(.*)$", re.MULTILINE)
+# Leading blanks stop at the line break: ``^\s*`` ran on across blank lines from every line
+# start, so a long run of newlines cost seconds.
+_EXCEPTION = re.compile(r"^[^\S\n]*(?:[\w.]+\.)?(\w*(?:Error|Exception|Warning|Interrupt))\b:?\s*(.*)$", re.MULTILINE)
 
 
 def _normalise(column: object) -> str:
@@ -343,9 +349,9 @@ _OWN_ERROR = re.compile(
 
 #: Python's wording for a wrong call: it names the function and a parameter, never a cell.
 _BAD_CALL = re.compile(
-    r"[\w.<>]+\(\) (?:got an unexpected keyword argument|got multiple values for argument) '(\w+)'"
-    r"|[\w.<>]+\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]+?(?=$|\.)"
-    r"|[\w.<>]+\(\) takes (?:\d+ to \d+|\d+) positional arguments? but \d+ (?:was|were) given"
+    r"[\w.<>]++\(\) (?:got an unexpected keyword argument|got multiple values for argument) '(\w+)'"
+    r"|[\w.<>]++\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]++(?=$|\.)"
+    r"|[\w.<>]++\(\) takes (?:\d+ to \d+|\d+) positional arguments? but \d+ (?:was|were) given"
 )
 
 

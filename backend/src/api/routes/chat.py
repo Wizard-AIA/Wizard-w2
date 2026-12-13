@@ -42,8 +42,8 @@ from src.core.agent.events import Event, EventCollector, EventType
 from src.core.agent.orchestrator import AnalysisOrchestrator
 from src.core.agent.routing import is_interrupt_intent
 from src.core.infra.idempotency import IdempotencyConflict, get_idempotency_store, request_fingerprint
-from src.core.llm.request_keys import session_key_scope
 from src.core.llm.resources import LOCAL_PROVIDERS
+from src.core.llm.session_keys import session_key_scope
 from src.core.session import Session, session_manager
 from src.providers import exists as provider_exists, is_cloud
 from src.utils.errors import safe_error_message
@@ -233,6 +233,8 @@ async def _cancel_task(
     try:
         await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
     except (asyncio.CancelledError, TimeoutError):
+        # Expected: the task was just cancelled, or ignored the cancel for five
+        # seconds. Either way it is being abandoned, and `finally` ends the turn.
         pass
     finally:
         # The orchestrator ends its own turn on cancellation. This covers a task
@@ -817,7 +819,6 @@ async def websocket_chat(
             await _cancel_task(
                 session, current_run, current_emitter or TerminalEmitter(emitter), "disconnect", consent_broker
             )
-            current_run = None
         await emitter.stop()
         ws_gate.release(client_host)
         ws_ip_gate.release(client_addr)

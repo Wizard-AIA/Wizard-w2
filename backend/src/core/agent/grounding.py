@@ -152,6 +152,7 @@ def _extract_all_floats(text: str) -> list[float]:
         try:
             floats.append(float(f"{m.group(1).replace(',', '')}e{m.group(2)}"))
         except ValueError:
+            # Not a number after all (a stray exponent); the span is still skipped below.
             pass
     for m in NUMBER.finditer(text or ""):
         if any(s <= m.start() and m.end() <= e for s, e in sci_spans):

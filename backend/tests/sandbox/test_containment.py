@@ -172,8 +172,8 @@ def test_the_analysis_stack_still_works_inside_the_sandbox(session) -> None:
         "open('../other/secret.csv').read(); print('ESCAPED')",
         "import socket; socket.create_connection(('198.51.100.1', 80), 2); print('ESCAPED')",
         "import subprocess, sys, os\n"
-        "r = subprocess.run([sys.executable, '-c', 'import os; open(os.path.expanduser(\\'~/.wizard-containment\\'), \\'w\\')'])\n"
-        "print('ESCAPED' if r.returncode == 0 else 'contained')",
+        + "r = subprocess.run([sys.executable, '-c', 'import os; open(os.path.expanduser(\\'~/.wizard-containment\\'), \\'w\\')'])\n"
+        + "print('ESCAPED' if r.returncode == 0 else 'contained')",
     ],
     ids=["write-home", "read-sibling-session", "outbound-network", "write-home-from-a-subprocess"],
 )
@@ -200,8 +200,8 @@ def test_generated_code_cannot_read_the_application_source(session) -> None:
     [
         "open('/private/tmp/wizard-containment', 'w'); print('ESCAPED')",
         "import subprocess\n"
-        "found = subprocess.run(['/usr/bin/security', 'list-keychains'], capture_output=True, text=True)\n"
-        "print('ESCAPED' if 'login.keychain' in found.stdout else 'closed')",
+        + "found = subprocess.run(['/usr/bin/security', 'list-keychains'], capture_output=True, text=True)\n"
+        + "print('ESCAPED' if 'login.keychain' in found.stdout else 'closed')",
     ],
     ids=["shared-tmp", "keychain-service"],
 )

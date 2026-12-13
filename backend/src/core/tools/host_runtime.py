@@ -134,6 +134,7 @@ def _write_runtime_artifact(path: Path, content: str) -> None:
         try:
             path.unlink(missing_ok=True)
         except OSError:
+            # Best-effort removal of a half-written artifact; the write error below is the one to report.
             pass
         raise
 
@@ -460,7 +461,7 @@ class HostRuntimePool:
         """
         try:
             from src.core.session import session_manager
-            from src.core.tools.runtime import is_subagent_id, parent_session_id
+            from src.core.tools.workspaces import is_subagent_id, parent_session_id
 
             real_id = parent_session_id(session_id) if is_subagent_id(session_id) else session_id
             session = session_manager.get(real_id)

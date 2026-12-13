@@ -581,6 +581,14 @@ jobs:
           - { target: darwin-arm64, runner: macos-latest }
           - { target: windows-amd64, runner: windows-latest }
     steps:
+      # The tagged installer, to check the published copy against: nothing is
+      # piped from the network into a shell on the strength of a URL alone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          sparse-checkout: scripts/install.sh
+          persist-credentials: false
+
       - name: Install from the public GitHub release (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -589,7 +597,13 @@ jobs:
         run: |
           set -eu
           if [ "$RUNNER_OS" = macOS ]; then export SHELL=/bin/zsh; else export SHELL=/bin/bash; fi
-          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/install.sh" | sh -s -- --version "${RELEASE_TAG#v}" --yes
+          # Download, then run only a file whose hash is the tagged scripts/install.sh.
+          installer="$RUNNER_TEMP/install.sh"
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$RELEASE_TAG/install.sh" -o "$installer"
+          if command -v sha256sum >/dev/null 2>&1; then digest="sha256sum"; else digest="shasum -a 256"; fi
+          expected="$($digest scripts/install.sh | cut -d' ' -f1)"
+          echo "$expected  $installer" | $digest -c -
+          sh "$installer" --version "${RELEASE_TAG#v}" --yes
           if [ "$RUNNER_OS" = macOS ]; then fresh='zsh -ic'; else fresh='bash -ic'; fi
           grep -q "$RELEASE_TAG" <<< "$($fresh 'wizard --version' 2>&1 || true)"
           grep -q Usage <<< "$($fresh 'wizard --help' 2>&1 || true)"

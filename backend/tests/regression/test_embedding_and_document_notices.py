@@ -112,7 +112,8 @@ def test_a_reply_with_unusable_values_falls_back_instead_of_raising(monkeypatch,
             return {"data": [{"index": 0, "embedding": embedding}]}
 
     encoder = _RemoteEncoder("openai", "chosen")
-    monkeypatch.setattr(encoder, "_http", lambda: type("C", (), {"post": lambda *a, **k: Reply()})())
+    client = type("C", (), {"post": lambda *a, **k: Reply()})()
+    monkeypatch.setattr(encoder, "_http", lambda: client)
     monkeypatch.setattr("src.core.embeddings._assert_host_allowed", lambda url: None)
 
     assert encoder.encode_many(["a"]) is None

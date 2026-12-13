@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from src.core.llm.router import TaskTier
+from src.core.llm.tiers import TaskTier
 
 
 #: What a converse-or-escalate reply says, alone, when the question needs the data.

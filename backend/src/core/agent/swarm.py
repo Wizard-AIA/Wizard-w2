@@ -9,14 +9,24 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from src.core.infra.session_bus import session_bus
 from src.utils.logging import logger
 
 
-if TYPE_CHECKING:
-    from src.core.session import Session
+class _Models(Protocol):
+    def provider_for(self, role: str) -> str | None: ...
+
+
+class SwarmSession(Protocol):
+    """What the swarm reads of a session. The real one lives in `core.session`, which imports this module."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def models(self) -> _Models: ...
 
 
 class SpecialistRole(StrEnum):
@@ -164,7 +174,7 @@ class SubagentManager:
             return lock
 
     @staticmethod
-    def recommended_concurrency(session: Session, requested: int) -> int:
+    def recommended_concurrency(session: SwarmSession, requested: int) -> int:
         """Caps parallel sub-agents to 1 when any active local model endpoint cannot co-reside."""
         if requested <= 1:
             return 1
@@ -263,7 +273,7 @@ class SubagentManager:
 
     async def spawn(
         self,
-        session: Session,
+        session: SwarmSession,
         *,
         role: SpecialistRole | str,
         goal: str,

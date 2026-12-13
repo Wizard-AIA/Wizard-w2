@@ -35,4 +35,6 @@ def _read_version() -> str:
     return value or _UNKNOWN
 
 
+__all__ = ["APP_VERSION"]
+
 APP_VERSION: str = _read_version()

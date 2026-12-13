@@ -13,7 +13,7 @@ from src.api.deps import hosted_demo_ip_limiter, rate_limiter
 from src.config import Settings, settings
 from src.core.agent.orchestrator import RunResult, orchestrator
 from src.core.llm import LLMRole, llm_provider
-from src.core.llm.request_keys import session_key_scope
+from src.core.llm.session_keys import session_key_scope
 from src.core.session import session_manager
 
 

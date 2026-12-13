@@ -56,8 +56,8 @@ from src.core.ingest.loader import DatasetLoader
 from src.core.llm import LLMRole, llm_provider, model_registry, usage_ledger
 from src.core.llm.downloader import ProviderNotDownloadable, model_downloader
 from src.core.llm.reasoning import looks_like_reasoning_model
-from src.core.llm.request_keys import session_key_scope
 from src.core.llm.resources import LOCAL_PROVIDERS
+from src.core.llm.session_keys import session_key_scope
 from src.core.permissions import CATEGORIES, describe_profile, normalize as normalize_profile
 from src.core.security.sandbox import capability as sandbox_capability
 from src.core.security.sandbox.status import confinement

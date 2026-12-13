@@ -45,16 +45,17 @@ LOCAL_BUILD_HASH = "00c9c873a4b2be401dd70d8549bd809b53384e74ae6feb4660e4734c75ef
 
 class TestVersionSingleSourceOfTruth:
     def test_backend_reports_the_version_file(self):
-        from src.version import APP_VERSION
+        import src.version as version_module
 
-        assert APP_VERSION == (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-        assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION)
+        assert version_module.APP_VERSION == (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version_module.APP_VERSION)
 
     def test_api_schemas_default_to_that_version(self):
+        import src.version as version_module
         from src.api.schemas import HealthResponse
-        from src.version import APP_VERSION
 
-        assert HealthResponse(version="4.0.0", sandbox_available=False, model_provider="x").app_version == APP_VERSION
+        health = HealthResponse(version="4.0.0", sandbox_available=False, model_provider="x")
+        assert health.app_version == version_module.APP_VERSION
 
     def test_every_copy_of_the_version_agrees(self):
         """The CI gate: frontend/package.json, CITATION.cff, generated types, installer target lists."""

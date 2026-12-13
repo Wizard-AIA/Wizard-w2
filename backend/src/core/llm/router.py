@@ -9,14 +9,9 @@ matched `hi` inside `which` and called any message under 15 characters chitchat.
 
 from __future__ import annotations
 
-from enum import StrEnum
 from typing import Any
 
-
-class TaskTier(StrEnum):
-    LIGHTWEIGHT = "lightweight"
-    STANDARD = "standard"
-    REASONING_HEAVY = "reasoning_heavy"
+from src.core.llm.tiers import TaskTier
 
 
 def classify_task_complexity(instruction: str, context: dict[str, Any] | None = None) -> TaskTier:
@@ -27,7 +22,7 @@ def classify_task_complexity(instruction: str, context: dict[str, Any] | None = 
     request stays at the standard tier, so ambiguous work never silently loses the
     reasoning capacity reserved for investigation.
     """
-    # Imported here: routing imports `TaskTier` from this module.
+    # Imported here: importing `core.llm` loads this module, and routing sits under `core.agent`.
     from src.core.agent.routing import TurnContext, route_turn
 
     meta = context or {}

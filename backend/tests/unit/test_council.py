@@ -58,7 +58,7 @@ class _RecordingLLM:
         return "Check the sample size."
 
 
-CLAIM = ("run a t-test", "stats.ttest_ind(a, b)", "The groups differ significantly.")
+CLAIM_PLAN, CLAIM_CODE, CLAIM_RESULT = "run a t-test", "stats.ttest_ind(a, b)", "The groups differ significantly."
 
 
 async def test_a_reviewer_carries_the_data_mode_and_session_and_reports_its_call(monkeypatch) -> None:
@@ -70,7 +70,7 @@ async def test_a_reviewer_carries_the_data_mode_and_session_and_reports_its_call
     recorded: list[tuple] = []
 
     guard = ReviewGuard(data_mode="local-only", session_id="s-1", record=lambda *args: recorded.append(args))
-    review = await StatisticianAgent().review(*CLAIM, guard=guard)
+    review = await StatisticianAgent().review(CLAIM_PLAN, CLAIM_CODE, CLAIM_RESULT, guard=guard)
 
     assert len(llm.calls) == 1
     assert llm.calls[0]["data_mode"] == "local-only" and llm.calls[0]["session_id"] == "s-1"
@@ -82,5 +82,5 @@ async def test_a_reviewer_carries_the_data_mode_and_session_and_reports_its_call
 async def test_a_reviewer_without_a_guard_behaves_as_before(monkeypatch) -> None:
     llm = _RecordingLLM()
     monkeypatch.setattr("src.core.agent.council.llm_provider", llm)
-    await StatisticianAgent().review(*CLAIM)
+    await StatisticianAgent().review(CLAIM_PLAN, CLAIM_CODE, CLAIM_RESULT)
     assert len(llm.calls) == 1 and llm.calls[0]["data_mode"] is None

@@ -48,29 +48,3 @@ def use_request_keys(keys: dict[str, str] | None, *, allow_server_fallback: bool
         yield
     finally:
         _SCOPE.reset(token)
-
-
-@contextmanager
-def session_key_scope(session, *, allow_demo_fallback: bool = False):
-    """Applies a session's in-memory BYOK keys for hosted requests, or no-ops locally."""
-    from src.config import settings
-
-    if not settings.HOSTED_MODE:
-        yield
-        return
-
-    keys = dict(getattr(session, "byok_keys", {}) or {})
-    if allow_demo_fallback:
-        demo_provider = settings.HOSTED_DEMO_PROVIDER
-        if not keys.get(demo_provider):
-            descriptor_key = {
-                "gemini": settings.GEMINI_API_KEY,
-                "openai": settings.OPENAI_API_KEY,
-                "anthropic": settings.ANTHROPIC_API_KEY,
-                "custom_gateway": settings.GATEWAY_API_KEY,
-            }.get(demo_provider, "")
-            if descriptor_key.strip():
-                keys[demo_provider] = descriptor_key.strip()
-
-    with use_request_keys(keys, allow_server_fallback=False):
-        yield
