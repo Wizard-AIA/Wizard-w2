@@ -29,6 +29,7 @@ To secure the execution environment and the underlying repository, Wizard employ
 - **AST Guardrail Validation:** Before passing to the Python subset runner, we parse the abstract syntax tree to blacklist dangerous execution tokens (`exec`, `eval`, `os.system`, `subprocess`).
 - **Data Cataloging Privacy:** The `CatalogEngine` automatically flags and masks standard PII payloads before loading dataframes into the cognitive memory layer.
 - **CI/CD Static Analysis:** Github Actions implement continuous **CodeQL** and dependency auditing (`pip-audit` on every Python lockfile, `pnpm audit` on the frontend) on every pull request.
+  - **Known exemption (review by 2027-01-12):** three orjson advisories (PYSEC-2026-4403, -4405, -4406) are ignored on the runtime-lock scan because every orjson release, including the latest, is affected and no fix exists. Wizard does not import orjson; it arrives through langsmith, langgraph-sdk and duckduckgo-search. The exemption names the advisories by ID, so any new advisory still fails CI.
 
 ## Responsible Disclosure
 

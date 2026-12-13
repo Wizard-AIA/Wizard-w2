@@ -40,7 +40,20 @@ jobs:
         run: uv pip install --system --require-hashes -r requirements-audit-tools.lock.txt
 
       - name: Scan runtime dependencies
-        run: pip-audit --requirement requirements.lock.txt --require-hashes --disable-pip --strict
+        # orjson is pulled in by langsmith, langgraph-sdk and duckduckgo-search;
+        # Wizard's own code never imports it. These three advisories affect every
+        # release up to 3.13.0, the latest, and none has a fixed version, so no
+        # bump can clear them. Exempted by ID only, and only here: the two tooling
+        # scans below stay strict, and a new advisory still fails this step.
+        # REVIEW BY 2027-01-12: drop the flags once orjson ships a fix.
+        #   PYSEC-2026-4403  loads(): colliding object keys swap values
+        #   PYSEC-2026-4405  loads(): released memoryview, use after free
+        #   PYSEC-2026-4406  dumps(): nested arrays overflow the heap
+        run: >-
+          pip-audit --requirement requirements.lock.txt --require-hashes --disable-pip --strict
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
 
       # CI installs these with the repository's own token in scope, so a
       # vulnerable linter or auditor is a supply-chain path into the pipeline.
