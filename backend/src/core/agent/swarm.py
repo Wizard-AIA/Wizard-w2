@@ -16,17 +16,20 @@ from src.utils.logging import logger
 
 
 class _Models(Protocol):
-    def provider_for(self, role: str) -> str | None: ...
+    def provider_for(self, role: str) -> str | None:
+        """The provider chosen for ``role`` (manager, worker, vision), if any."""
 
 
 class SwarmSession(Protocol):
     """What the swarm reads of a session. The real one lives in `core.session`, which imports this module."""
 
     @property
-    def id(self) -> str: ...
+    def id(self) -> str:
+        """The session's id."""
 
     @property
-    def models(self) -> _Models: ...
+    def models(self) -> _Models:
+        """The session's per-role model choices."""
 
 
 class SpecialistRole(StrEnum):

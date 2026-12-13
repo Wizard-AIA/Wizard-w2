@@ -830,3 +830,17 @@ async def test_a_busy_local_server_does_not_load_a_second_model(monkeypatch: pyt
         await provider.acomplete("hi", role=LLMRole.MANAGER, provider="ollama", data_mode="local-only")
 
     assert calls == ["qwen3:4b"]
+
+
+def test_client_cache_key_tells_api_keys_apart_without_carrying_them() -> None:
+    from src.core.llm.provider import ModelSpec
+
+    def spec(key: str) -> ModelSpec:
+        return ModelSpec(provider="openai", model="m", temperature=0.0, max_tokens=64, num_ctx=0, api_key=key)
+
+    first, same, other = spec("sk-first-0000"), spec("sk-first-0000"), spec("sk-other-0000")
+
+    assert first.cache_key() == same.cache_key()
+    assert first.cache_key() != other.cache_key()
+    assert spec("").cache_key() != first.cache_key()
+    assert "sk-first-0000" not in repr(first.cache_key()) and "sk-other-0000" not in repr(other.cache_key())

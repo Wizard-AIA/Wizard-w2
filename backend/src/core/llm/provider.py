@@ -22,9 +22,7 @@ plan on an Ollama reasoning model and generate code on an LM Studio one.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import re
-import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -51,21 +49,24 @@ class LLMRole(StrEnum):
     VISION = "vision"  # plot description
 
 
-#: Keys the digest below, fresh each run: a client-cache key only has to tell two API keys
-#: apart inside this process, and never needs to match a digest taken anywhere else.
-_FINGERPRINT_SALT = secrets.token_bytes(32)
+#: One small number per distinct API key seen by this process. A client-cache key only has to
+#: tell two keys apart, so it carries the number and never the key or anything computed from it.
+#: Equal keys share a number and different keys never do, which a truncated digest cannot promise.
+_KEY_SLOTS: dict[str, int] = {}
+_KEY_SLOTS_LOCK = threading.Lock()
 
 
 def _key_fingerprint(api_key: str) -> str:
-    """A short label for an API key, safe to keep in a cache key and in a log line.
+    """A label for an API key that is safe to keep in a cache key or a log line.
 
-    This is an identifier, not credential storage: the key is never stored or
-    verified from it. A keyed digest (rather than a bare hash of the key) means the
-    label cannot be matched against a table of hashed keys.
+    It is an identifier, not credential storage: it does not reveal the key and the
+    key is never recovered from it. Numbering needs no hash of the secret, so there is
+    nothing to attack and no collision to reuse another key's client by mistake.
     """
     if not api_key:
         return ""
-    return hmac.new(_FINGERPRINT_SALT, api_key.encode("utf-8"), "sha256").hexdigest()[:16]
+    with _KEY_SLOTS_LOCK:
+        return f"key{_KEY_SLOTS.setdefault(api_key, len(_KEY_SLOTS) + 1)}"
 
 
 @dataclass(frozen=True)

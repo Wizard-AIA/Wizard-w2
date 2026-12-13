@@ -15,18 +15,10 @@ from src.core.agent.consent import ConsentBroker, consent_broker
 from src.core.agent.orchestrator import AnalysisOrchestrator, orchestrator
 from src.core.connectors.store import ConnectionStore, connection_store
 from src.core.credentials import CredentialStore, credential_store
-from src.core.infra.turn_locks import (
-    release_turn_lock as release_turn_lock,
-    session_busy as session_busy,
-    session_locks as session_locks,
-    turn_lock as turn_lock,
-)
+from src.core.infra.turn_locks import session_busy
 from src.core.session import Session, session_manager
 from src.utils.logging import logger
 
-
-# Re-exported for the routes and tests that take their turn locks from here.
-__all__ = ["release_turn_lock", "session_busy", "session_locks", "turn_lock"]
 
 SESSION_HEADER = "X-Session-Id"
 SESSION_TOKEN_HEADER = "X-Session-Token"

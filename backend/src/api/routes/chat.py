@@ -27,8 +27,6 @@ from src.api.deps import (
     hosted_demo_ip_limiter,
     require_api_key,
     resolve_chat_session,
-    session_locks,
-    turn_lock,
     verify_session_capability,
     ws_client_ip,
     ws_client_key,
@@ -42,6 +40,7 @@ from src.core.agent.events import Event, EventCollector, EventType
 from src.core.agent.orchestrator import AnalysisOrchestrator
 from src.core.agent.routing import is_interrupt_intent
 from src.core.infra.idempotency import IdempotencyConflict, get_idempotency_store, request_fingerprint
+from src.core.infra.turn_locks import session_locks, turn_lock
 from src.core.llm.resources import LOCAL_PROVIDERS
 from src.core.llm.session_keys import session_key_scope
 from src.core.session import Session, session_manager

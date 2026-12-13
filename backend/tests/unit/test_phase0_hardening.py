@@ -9,10 +9,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api.api import app
-from src.api.deps import session_locks, turn_lock
 from src.config import settings
 from src.core.agent.orchestrator import RunState
 from src.core.database import db_mgr
+from src.core.infra.turn_locks import session_locks, turn_lock
 from src.core.security.code_guard import CodeGuard
 from src.core.security.sandbox.policy import SandboxPolicy
 from src.core.session import session_manager

@@ -8,7 +8,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.core.execution_output import WITHHELD, model_safe_execution_output
+from src.core.execution_output import (
+    _EXCEPTION,
+    _NUMBER,
+    _ROW_SERIES,
+    WITHHELD,
+    model_safe_execution_output,
+)
 
 
 def _frame(rows: int = 40) -> pd.DataFrame:
@@ -344,14 +350,10 @@ def test_no_output_pattern_is_slow_on_hostile_text(name: str, text: str) -> None
     ],
 )
 def test_row_series_still_recognises_a_pandas_series_footer(text: str, expected: bool) -> None:
-    from src.core.execution_output import _ROW_SERIES
-
     assert bool(_ROW_SERIES.search(text)) is expected
 
 
 def test_exception_pattern_still_finds_an_error_after_blank_lines_and_a_carriage_return() -> None:
-    from src.core.execution_output import _EXCEPTION
-
     assert _EXCEPTION.findall("\n\n\r  ValueError: bad value\n") == [("ValueError", "bad value")]
     assert _EXCEPTION.findall("x\n    pandas.errors.ParserError: Expected 2 fields") == [
         ("ParserError", "Expected 2 fields")
@@ -359,8 +361,6 @@ def test_exception_pattern_still_finds_an_error_after_blank_lines_and_a_carriage
 
 
 def test_number_pattern_keeps_its_thousands_and_decimal_rules() -> None:
-    from src.core.execution_output import _NUMBER
-
     assert _NUMBER.findall("1,234,567 and 12.50 and -3") == ["1,234,567", "12.50", "-3"]
     assert _NUMBER.findall("1,234,5678 then 42.") == ["1,234", "5678"]  # the pre-rewrite result, kept
     assert _NUMBER.findall("v1.2 abc123 7x") == []

@@ -350,7 +350,7 @@ _OWN_ERROR = re.compile(
 #: Python's wording for a wrong call: it names the function and a parameter, never a cell.
 _BAD_CALL = re.compile(
     r"[\w.<>]++\(\) (?:got an unexpected keyword argument|got multiple values for argument) '(\w+)'"
-    r"|[\w.<>]++\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]++(?=$|\.)"
+    r"|[\w.<>]++\(\) missing \d+ required (?:positional|keyword-only) arguments?: [\w', ]++(?=\.|\n?\Z)"
     r"|[\w.<>]++\(\) takes (?:\d+ to \d+|\d+) positional arguments? but \d+ (?:was|were) given"
 )
 
