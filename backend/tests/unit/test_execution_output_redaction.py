@@ -321,7 +321,12 @@ _ADVERSARIAL = {
 }
 
 
-@pytest.mark.parametrize(("name", "text"), [(n, t) for n, texts in _ADVERSARIAL.items() for t in texts])
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [(n, t) for n, texts in _ADVERSARIAL.items() for t in texts],
+    # Short ids: pytest keeps the id in an environment variable, and Windows refuses one over 32 767 characters.
+    ids=[f"{n}-{i}" for n, texts in _ADVERSARIAL.items() for i, _ in enumerate(texts)],
+)
 def test_no_output_pattern_is_slow_on_hostile_text(name: str, text: str) -> None:
     import src.core.execution_output as module
 
