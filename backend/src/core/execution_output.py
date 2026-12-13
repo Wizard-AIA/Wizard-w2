@@ -65,7 +65,9 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
 _SPLIT = re.compile(r"\s{2,}|[\t|\[\]{}()=;]|,\s|:\s")
 # ``\s*`` ahead of ``[^,\n]+`` let both claim the same blanks (quadratic on a run of them);
 # the only blanks worth skipping between the colon and the name are ones that end in a newline.
-_ROW_SERIES = re.compile(r"\bName:(?:\s*\n)?[^,\n]+,\s*(?:Length:\s*\d+,\s*)?dtype:\s*object")
+# The name is capped at 1 000 characters: every "Name:" in a long run of them would otherwise scan
+# on to the end of the line (quadratic), and no real series name is that long.
+_ROW_SERIES = re.compile(r"\bName:(?:\s*\n)?[^,\n]{1,1000},\s*(?:Length:\s*\d+,\s*)?dtype:\s*object")
 #: ``describe()`` rows and labelled statistics are summaries even when a
 #: statistic happens to equal a cell.
 _STATISTIC = re.compile(r"^\s*(count|unique|top|freq|mean|std|min|max|25%|50%|75%|median|sum|total)\b", re.IGNORECASE)

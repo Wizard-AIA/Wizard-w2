@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from src.core.execution_output import (
+    _BAD_CALL,
     _EXCEPTION,
     _NUMBER,
     _ROW_SERIES,
@@ -328,20 +329,19 @@ _ADVERSARIAL = {
     ids=[f"{n}-{i}" for n, texts in _ADVERSARIAL.items() for i, _ in enumerate(texts)],
 )
 def test_no_output_pattern_is_slow_on_hostile_text(name: str, text: str) -> None:
-    import src.core.execution_output as module
-
-    pattern = getattr(module, name)
     scan = {
-        "_EXCEPTION": pattern.findall,
-        "_NUMBER": pattern.findall,
-        "_ROW_SERIES": pattern.search,
-        "_BAD_CALL": pattern.match,
+        "_EXCEPTION": _EXCEPTION.findall,
+        "_NUMBER": _NUMBER.findall,
+        "_ROW_SERIES": _ROW_SERIES.search,
+        "_BAD_CALL": _BAD_CALL.match,
     }
-    started = time.perf_counter()
-    scan[name](text)
-    assert time.perf_counter() - started < 0.4, (
-        f"{name} took {time.perf_counter() - started:.2f}s on {len(text)} characters"
-    )
+    # Best of three: a shared CI runner can stall one run, and a real quadratic stays slow in all three.
+    runs = []
+    for _ in range(3):
+        started = time.perf_counter()
+        scan[name](text)
+        runs.append(time.perf_counter() - started)
+    assert min(runs) < 0.4, f"{name} took {min(runs):.2f}s on {len(text)} characters"
 
 
 @pytest.mark.parametrize(
@@ -352,6 +352,7 @@ def test_no_output_pattern_is_slow_on_hostile_text(name: str, text: str) -> None
         ("Name:\n  Alice, Length: 3, dtype: object", True),
         ("Name: Alice dtype: object", False),
         ("Name:", False),
+        ("Name: " + "a" * 500 + ", dtype: object", True),
     ],
 )
 def test_row_series_still_recognises_a_pandas_series_footer(text: str, expected: bool) -> None:
