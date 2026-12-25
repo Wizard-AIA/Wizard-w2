@@ -2,5 +2,5 @@
 # requested with `wizard init --database-driver postgres`.
 # The connector reaches every database through SQLAlchemy; the driver alone is
 # not enough.
-sqlalchemy>=2.1.9
-psycopg[binary]>=3.3.9,<4
+sqlalchemy>=2.1.10
+psycopg[binary]>=3.3.10,<4
