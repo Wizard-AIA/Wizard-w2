@@ -17,7 +17,7 @@ polars==2.2.0
 
 # Statistics, inference and machine learning.
 statsmodels==0.15.0
-scikit-learn==1.9.1
+scikit-learn==1.10.0
 # The CPU build. Plain `xgboost` ships a CUDA-enabled libxgboost.so: 154 MB
 # compressed against 4.5 MB here, for a GPU a local install will not be using.
 # xgboost-cpu never publishes macOS wheels (checked back through 3.2.0), which
@@ -25,8 +25,8 @@ scikit-learn==1.9.1
 # without Homebrew's libomp -- so macOS gets plain `xgboost` instead, which
 # ships real macOS wheels and needs no CUDA stripped out on a platform that
 # never has CUDA to begin with.
-xgboost-cpu==3.4.1 ; sys_platform != 'darwin'
-xgboost==3.4.1 ; sys_platform == 'darwin'
+xgboost-cpu==3.5.0 ; sys_platform != 'darwin'
+xgboost==3.5.0 ; sys_platform == 'darwin'
 lightgbm==4.7.0
 
 # Charting. plotly is what PLOT_FORMAT=html needs; without it the worker is
@@ -37,4 +37,4 @@ pillow==13.0.0
 
 # Graphs, and spreadsheet output.
 networkx==3.7
-xlsxwriter==3.3.5
+xlsxwriter==3.3.7
